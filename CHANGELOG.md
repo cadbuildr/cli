@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.2.0
+
+First PyPI release: `uv tool install cadbuildr-cli`.
+
+- `artifact build [FILE…] -o DIR`: build what a project page shows before any kernel runs. Each entry file is run and shown in the headless viewer of `cadbuildr mcp`, then written as a mesh (kernel-api's JSON shape), a GLB, a zip of STEP files, a thumbnail and the DAG (without its `library` stamps, as a kernel compiles it), with a `manifest.json` that lists them. No sign-in, key or kernel-api call.
+- `cadbuildr --help` lists only user-facing groups, each with a one-line summary (`org`, `team`, `session`, `task`). Another installed package can add a top-level command through the `cadbuildr.cli.commands` entry point group; it is listed with the package's name.
+- `mcp --install-browser` also installs the headless renderer: it downloads the build pinned in `mcp/data/renderer.json` into the cache and refuses it unless its sha256 matches. `--renderer-dir` and `CADBUILDR_RENDERER_DIR` still win.
+- `project move OWNER/NAME --to forgejo:OWNER/REPO [--archive-github]`: bring a vendor catalog from GitHub back to Forgejo on the same Hub project, once the Forgejo repo has every GitHub tag; `--archive-github` archives the GitHub repo afterwards.
+- `project move OWNER/NAME --to github:OWNER/REPO [--create] [--github-wins]`: move a project's code from Forgejo to GitHub on the same Hub project. A GitHub repo that already has the code is adopted in place; `--github-wins` adopts a diverged one and lists the Forgejo refs it drops.
+- `project template [--guidance]`: read a project's template (its tables, views and guidance for agents) from the Hub.
+
+## 0.1.0
+
+First release: the `cadbuildr` command line for the CADbuildr Hub, shaped like `gh`.
+
+- `auth login|logout|status|token`: browser sign-in (OAuth 2.1 + PKCE), `--no-browser` paste-back, `--with-token` for Hub keys, `CADBUILDR_TOKEN`.
+- `project list|view|create|clone|edit|publish|curate` and `browse`, targeting `-R OWNER/NAME` or the folder's git remote.
+- `artifact upload|download|list`: direct-to-storage uploads, sha256-checked downloads.
+- `library list|search|view|publish`.
+- `libs pin [--dry-run]`: git pins for the unreleased libraries a project's git-pinned libraries need.
+- `api <path>` for any Hub endpoint; `completion -s bash|zsh|fish`; `reference`.
+- `--json [FIELDS]`, `--jq`, `--template` on list and view commands; exit codes 0/1/2/4.
+- Every Hub MCP tool is also a command, generated from the Hub command registry.

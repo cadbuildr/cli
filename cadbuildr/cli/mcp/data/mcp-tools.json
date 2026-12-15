@@ -1,0 +1,1493 @@
+{
+  "//": "Generated from the desktop app's MCP router. Do not edit.",
+  "instructions": "Local CADbuildr Prototype MCP server (in-process). Tools: `auth_login` / `auth_login_status` (remote user-approved sign-in), `list_workspaces` (what you can target + who holds the app), `get_workspace_status` (what is on screen), `open_workspace` (switch the app to a folder), `write_file` (write a file and show it in the editor), `run_python_file` (run a .py; the viewer renders show()), `screenshot` (capture the 3D viewer), `measure` (bounding box, volume, area, mass, distance between parts) / `inspect` (bodies, CAD faces and edges per part), `get_viewer_edits` (edits the user made in the viewer, as a patch to apply to the source), `delegate` (a CAD-builder task in the app's chat), `resolve_project` / `list_artifacts` / `upload_artifact` / `download_artifact` (the project's artifact repository). Every file/run/screenshot tool takes an explicit absolute `folder` and switches the UI to it, so what you act on is what the user sees. Several agents share this app one at a time: pass a short `agent` label so the UI's holder indicator names you, and check `displaced_agent` in results.",
+  "server": "cadbuildr-prototype",
+  "tools": [
+    {
+      "description": "Deprecated alias of auth_login_status.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "auth_get_device_login_status"
+    },
+    {
+      "description": "Start a remote CADBuildr Prototype device-login challenge. Returns an HTTPS verification URL and user code that can be sent to the user; the renderer polls Hub and signs in through real Firebase custom-token auth when approved.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "auth_login"
+    },
+    {
+      "description": "Return the current CADBuildr Prototype device-login status for MCP automation: pending, authenticated, expired, or denied. Call after auth_login while waiting for the user to approve the HTTPS URL.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "auth_login_status"
+    },
+    {
+      "description": "Deprecated alias of auth_login.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "auth_start_device_login"
+    },
+    {
+      "description": "Send a CAD-builder task to CADbuildr Prototype's agent for `folder` (the UI switches to it if needed). The prompt goes into the chat panel exactly as if the user typed it: it runs as the chat's session (on session-host, with this desktop's folder as the runtime), the transcript is visible, file writes update the explorer, show() calls update the viewer. Returns once the run ends ({ok: true}), or {ok: false, error} when it failed, the chat was not ready, or the agent was busy.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder the subagent works in. The\nPrototype switches its UI to this workspace if needed.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The task description for the CAD-builder agent.",
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "default": null,
+            "description": "Hard timeout for waiting on the run (seconds). Defaults to 30\nminutes; the renderer gives up on one turn after 13 minutes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder",
+          "prompt"
+        ],
+        "title": "SubagentArgs",
+        "type": "object"
+      },
+      "name": "delegate"
+    },
+    {
+      "description": "Download an artifact into the local content-addressed cache and return its on-disk path. A second call for the same sha256 is a cache hit — no network.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "repository_id": {
+            "description": "Project (repository) id the artifact belongs to.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex sha256 of the artifact's content.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository_id",
+          "sha256"
+        ],
+        "title": "PullArtifactArgs",
+        "type": "object"
+      },
+      "name": "download_artifact"
+    },
+    {
+      "description": "Export the CAD DAG for `folder` to `<folder>/out/dag.json`: with `file`, the DAG that running it produces (like run_python_file); without, the DAG the viewer is showing. Returns {path, ok} plus the folder fields.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "default": null,
+            "description": "Folder-relative `.py` file to run first (same as run_python_file).\nOmitted: export what the viewer currently shows for `folder`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder. The Prototype switches its UI\nto it if needed; output files go to `<folder>/out/`.",
+            "type": "string"
+          },
+          "format": {
+            "default": null,
+            "description": "`export_meshes` only: `json` (default; per part name, colour, world\ntransform, vertices, triangles), `glb` (one world-placed scene) or\n`stl-zip` (one world-space binary STL per part) or `step-zip` (the\nkernel's B-rep STEP per part, as the viewer's download button).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "on_unsynced": {
+            "default": null,
+            "description": "With `file`: what to do when the viewer holds edits the code does not\ncontain (`ask` (default) | `discard` | `keep`, see run_python_file).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "default": null,
+            "description": "`export_meshes` only: keep parts whose name contains this text\n(case-insensitive).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "ExportArgs",
+        "type": "object"
+      },
+      "name": "export_dag"
+    },
+    {
+      "description": "Export the per-part triangle meshes CADbuildr Prototype's viewer holds for `folder` — the product path for handing geometry to sims, interference checks or renderers. With `file`, runs it first (like run_python_file); without, exports what the viewer shows. Writes `<folder>/out/meshes.{json,glb,zip}` or `<folder>/out/step.zip` (`format`: json | glb | stl-zip | step-zip, the kernel's B-rep STEP per part) and returns {files, parts: [{name, color, tf, vertexCount, triangleCount, error?}], processing_errors, ok} plus the folder fields. `ok` is false when the build reported kernel errors; parts that failed to mesh are listed with `error`, never dropped.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "default": null,
+            "description": "Folder-relative `.py` file to run first (same as run_python_file).\nOmitted: export what the viewer currently shows for `folder`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder. The Prototype switches its UI\nto it if needed; output files go to `<folder>/out/`.",
+            "type": "string"
+          },
+          "format": {
+            "default": null,
+            "description": "`export_meshes` only: `json` (default; per part name, colour, world\ntransform, vertices, triangles), `glb` (one world-placed scene) or\n`stl-zip` (one world-space binary STL per part) or `step-zip` (the\nkernel's B-rep STEP per part, as the viewer's download button).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "on_unsynced": {
+            "default": null,
+            "description": "With `file`: what to do when the viewer holds edits the code does not\ncontain (`ask` (default) | `discard` | `keep`, see run_python_file).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "default": null,
+            "description": "`export_meshes` only: keep parts whose name contains this text\n(case-insensitive).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "ExportArgs",
+        "type": "object"
+      },
+      "name": "export_meshes"
+    },
+    {
+      "description": "Return the edits the user made in CADbuildr Prototype's editing viewer (timeline, property panel: changed values, suppressed features, rollback) that are not in the Python source yet. Returns {ok, workspace, pending, command_count, patch, prompt}: `patch` is the machine-readable `cadbuildr.edit-patch/1` JSON (each command has nodeType, field, before/after and, when the runtime captured it, `src` = file:line:col + source text of the value); `prompt` is the same as markdown instructions. Apply the edits to the source, then run_python_file so the viewer checks the rebuild against them (a matching rebuild clears the edits). Read-only: does not switch the UI.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "default": null,
+            "description": "Absolute path of the workspace whose edits you want. Optional: when\nomitted you get the edits of whatever the viewer shows. Unlike the\nother tools this never switches the UI.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "GetViewerEditsArgs",
+        "type": "object"
+      },
+      "name": "get_viewer_edits"
+    },
+    {
+      "description": "Return the workspace CADbuildr Prototype currently shows, which agent holds the app (`holder`), the active pi session id, MCP URL, app version, and pid. Informational only: every file/run/screenshot tool takes an explicit `folder` argument, so never rely on this value staying put between calls — another agent may switch the app.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "get_workspace_status"
+    },
+    {
+      "description": "Inspect the model's topology for `folder`: per part its name, colour, transform, bodies (connected shells), CAD face and edge counts, triangle and vertex counts, `watertight` and bounding box, plus an assembly summary {partCount, failedParts, bodies, faces, edges, triangles, names}. Use it to check a feature landed (a hole adds faces, a boolean that missed leaves 2 bodies) without reading a screenshot. With `file`, runs it first (like run_python_file); without, inspects what the viewer shows. Returns {parts, summary, processing_errors, ok} plus the folder fields.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "default": null,
+            "description": "Folder-relative `.py` file to run first (same as run_python_file).\nOmitted: inspect what the viewer currently shows for `folder`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder (the UI switches to it if needed).",
+            "type": "string"
+          },
+          "on_unsynced": {
+            "default": null,
+            "description": "With `file`: what to do when the viewer holds edits the code does not\ncontain (`ask` (default) | `discard` | `keep`, see run_python_file).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "default": null,
+            "description": "Keep parts whose name contains this text (case-insensitive).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "InspectArgs",
+        "type": "object"
+      },
+      "name": "inspect"
+    },
+    {
+      "description": "Read-only: the library manifests (`cadbuildr.library-manifest/1`) of `folder`'s code libraries — every library installed in its Python (entry point group `cadbuildr.libraries`; project dependencies in pyproject.toml / uv.lock). Each manifest lists the insertable parts/assemblies (`items[].id` like `stdlib:DeepGrooveBearing`, category, inputs with widgets, named configurations). Returns {ok, manifests, errors, curated}; `curated` is the registry of libraries a project can add. Insert parts with the `viewer_*` tools (Insert › Library part), not by editing the DAG.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "Absolute path of the workspace folder whose libraries to read (its\npyproject.toml dependencies, installed in its Python). Read-only: the\nPrototype's UI does not switch.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "LibraryWorkspaceArgs",
+        "type": "object"
+      },
+      "name": "library_list"
+    },
+    {
+      "description": "Read-only: where each of `folder`'s libraries comes from (`sources list` of `cadbuildr.foundation.library`): id, name (the distribution), requirement, kind (`version` / `git` / `path`), ref (version spec, branch, tag, rev), git, branch, path, locked sha / version from uv.lock, behind-count when known, `drift` of a linked local folder (`dirty` / `unpushed` / `rev_not_on_remote`: what the web and cloud runners would NOT see) and `desktop_only`. Returns {ok, sources}.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "Absolute path of the workspace folder whose libraries to read (its\npyproject.toml dependencies, installed in its Python). Read-only: the\nPrototype's UI does not switch.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "LibraryWorkspaceArgs",
+        "type": "object"
+      },
+      "name": "library_sources"
+    },
+    {
+      "description": "List a project's artifacts (the artifact repository, with signed download URLs). Pass `repository_id`, or `folder` to use that workspace's resolved project (call resolve_project first if that hasn't happened yet).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "default": null,
+            "description": "Absolute workspace path whose resolved project to list when\n`repository_id` is omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repository_id": {
+            "default": null,
+            "description": "Project (repository) id from resolve_project/list_projects.\nWhen omitted, `folder`'s resolved project is used.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ListProjectArtifactsArgs",
+        "type": "object"
+      },
+      "name": "list_artifacts"
+    },
+    {
+      "description": "Deprecated alias of list_artifacts.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "default": null,
+            "description": "Absolute workspace path whose resolved project to list when\n`repository_id` is omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repository_id": {
+            "default": null,
+            "description": "Project (repository) id from resolve_project/list_projects.\nWhen omitted, `folder`'s resolved project is used.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ListProjectArtifactsArgs",
+        "type": "object"
+      },
+      "name": "list_project_artifacts"
+    },
+    {
+      "description": "List the workspaces you can target: the one on screen (`active: true`), every workspace an agent opened over MCP this run (with `last_agent` / `held_by`), and the user's recent folders. Pass one of these `path`s to open_workspace, or as `folder` to write_file / run_python_file / screenshot / delegate. Several agents share one Prototype; `holder` says who drove it last.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_workspaces"
+    },
+    {
+      "description": "Measure the model for `folder` in model units (mm): per part and in total, the world-space bounding box {min, max, size, center}, volume, surface area, centroid and whether the mesh is closed (`watertight`). `density` (g/cm³) adds mass in grams; `between: [a, b]` adds the minimum distance between two parts (by name filter), the closest points and whether their boxes overlap. With `file`, runs it first (like run_python_file); without, measures what the viewer shows. Numbers come from the kernel's tessellation, so curved volumes are slightly under the exact value. Returns {units, parts, total, distance?, processing_errors, ok} plus the folder fields.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "between": {
+            "default": null,
+            "description": "Two part-name filters, e.g. `[\"shaft\", \"bearing\"]`: adds the minimum\ndistance between them, the closest points and whether their boxes overlap.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "density": {
+            "default": null,
+            "description": "Material density in g/cm³ (model in mm) to add a mass per part and in total,\ne.g. 2.7 aluminium, 7.85 steel, 1.24 PLA.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "file": {
+            "default": null,
+            "description": "Folder-relative `.py` file to run first (same as run_python_file).\nOmitted: measure what the viewer currently shows for `folder`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder (the UI switches to it if needed).",
+            "type": "string"
+          },
+          "on_unsynced": {
+            "default": null,
+            "description": "With `file`: what to do when the viewer holds edits the code does not\ncontain (`ask` (default) | `discard` | `keep`, see run_python_file).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "default": null,
+            "description": "Keep parts whose name contains this text (case-insensitive).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "MeasureArgs",
+        "type": "object"
+      },
+      "name": "measure"
+    },
+    {
+      "description": "Open (switch to) a workspace folder in CADbuildr Prototype — same as the user picking it with 'Open folder'. The UI switches to it: file tree, editor and viewer follow. `path` must be an absolute, existing directory. Opening the workspace already on screen is a cheap no-op. Blocks until the folder is loaded and pi is respawned. Returns {workspace, switched, previous_workspace, holder, displaced_agent} — `displaced_agent` is set when you just took the app from another agent that was still active. Other tools also switch automatically when given a different `folder`, so call this mainly to show a workspace before writing into it.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (e.g. `lego-anchors`),\nshown in the Prototype's \"held by\" indicator. Defaults to the MCP\nclient's name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute path to a folder on disk. The folder must already exist.\nThe prototype will load its file tree and (re)spawn a pi session\nrooted at this path. Opening the workspace that is already on\nscreen is a cheap no-op (no pi respawn).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "OpenWorkspaceArgs",
+        "type": "object"
+      },
+      "name": "open_workspace"
+    },
+    {
+      "description": "Deprecated alias of upload_artifact.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "Absolute path of the workspace folder the file lives in.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Absolute path, or a path relative to `folder`, of the\nfile to promote. Must resolve inside `<workspace>/out/promoted/`.",
+            "type": "string"
+          },
+          "repository_id": {
+            "default": null,
+            "description": "Project (repository) id to promote into. Defaults to the\nworkspace's resolved project when omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder",
+          "path"
+        ],
+        "title": "PromoteFileArgs",
+        "type": "object"
+      },
+      "name": "promote_file"
+    },
+    {
+      "description": "Deprecated alias of download_artifact.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "repository_id": {
+            "description": "Project (repository) id the artifact belongs to.",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex sha256 of the artifact's content.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository_id",
+          "sha256"
+        ],
+        "title": "PullArtifactArgs",
+        "type": "object"
+      },
+      "name": "pull_artifact"
+    },
+    {
+      "description": "Deprecated alias of resolve_project.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "WorkspaceArgs",
+        "type": "object"
+      },
+      "name": "resolve_current_project"
+    },
+    {
+      "description": "Resolve `folder`'s git remote origin to its CADbuildr project. Call this before list_artifacts/download_artifact/upload_artifact when repository_id isn't already known — it persists the binding so later calls can omit repository_id. Does not switch the UI.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "WorkspaceArgs",
+        "type": "object"
+      },
+      "name": "resolve_project"
+    },
+    {
+      "description": "Run a Python file of `folder` in CADbuildr Prototype's host Python runtime (cadbuildr foundation). The UI switches to `folder` if needed and the editor opens the file; if it calls show(), the viewer renders the result — same path as the Play button. Returns {ok, rendered, workspace, path, model} on success or {ok: false, error, diagnosis} on failure. The DAG goes straight to the viewer, not into the response. `model` says what the viewer did: {status: accepted | unchanged | synced, rev}, and after edits were sent to an agent, `sync` {matched, differences}: `synced` means the code reproduces the edited model. If the viewer holds edits this code does not contain, nothing is shown and the call fails with error `unsynced_viewer_edits` ({patch, prompt, differences, built_rev, draft_rev, proposed_rev}): apply `prompt` to the source and run again, or pass `on_unsynced`: `discard` or `keep`. Use `subagent` when you need pi to write/iterate on code.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file_path": {
+            "description": "Workspace-relative path (or absolute path inside `folder`) of the\n`.py` file.",
+            "type": "string"
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder the file belongs to. The\nPrototype switches its UI to this workspace if needed.",
+            "type": "string"
+          },
+          "on_unsynced": {
+            "default": null,
+            "description": "What to do when the viewer holds edits (made in the viewer, by the\nuser or over MCP) that this code does not contain. `ask` (default):\nthe build is not shown and the call fails with\n`unsynced_viewer_edits`, carrying the edits. `discard`: show the build\nand drop the edits. `keep`: show the build with the edits replayed on\ntop of it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder",
+          "file_path"
+        ],
+        "title": "RunPythonFileArgs",
+        "type": "object"
+      },
+      "name": "run_python_file"
+    },
+    {
+      "description": "Capture CADbuildr Prototype's viewer (3D canvas) for `folder` as a PNG. If `folder` isn't on screen the app switches to it first and waits for its render, so the image is always of the workspace you named. Use after run_python_file to verify geometry visually; `view: \"hero\"` (or `azimuth`/`elevation`) gives a fitted, key-lit three-quarter shot for previews. When `wait_for_paint` is true the tool blocks until the workbench paints a fresh mesh. The image is followed by a JSON text block with the workspace it shows.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (e.g. `lego-anchors`),\nshown in the Prototype's \"held by\" indicator. Defaults to the MCP\nclient's name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "azimuth": {
+            "default": null,
+            "description": "Orbit the camera to this many degrees around the vertical axis\n(0 = front, 90 = right), auto-fit and key-lit like `hero`. Overrides `view`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "background": {
+            "default": null,
+            "description": "Backdrop colour (CSS, e.g. `#ffffff`). Defaults to an opaque light\ngrey so dark parts stay visible; pass `transparent` for alpha.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "elevation": {
+            "default": null,
+            "description": "Degrees above the horizon for the orbit (0 = level, 90 = top-down).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder to capture (from\n`list_workspaces` / `open_workspace`). If it isn't the one on screen\nthe Prototype switches to it first and waits for its render.",
+            "type": "string"
+          },
+          "grid": {
+            "default": null,
+            "description": "Draw the ground grid. Default false: the picture shows the model alone.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "height": {
+            "default": null,
+            "description": "Picture height in pixels (64-4096). Default 800 (landscape).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "default": null,
+            "description": "What to capture. `viewer` (default) = the 3D CAD canvas only.\n`workspace` = full editor pane (not implemented yet — error returned).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "default": null,
+            "description": "Optional preset view: `iso`, `hero` (front-right, 30° up, key-lit:\nthe one for preview/hero images), `top`, `bottom`, `front`, `back`,\n`left`, `right`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wait_for_paint": {
+            "default": false,
+            "description": "When true, block until the workbench emits the next\n`cadbuildr-mesh-ready` event before capturing. Set this after\ntriggering a build so the screenshot reflects the new geometry.",
+            "type": "boolean"
+          },
+          "width": {
+            "default": null,
+            "description": "Picture width in pixels (64-4096), whatever the window's shape.\nDefault 1280.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "zoom": {
+            "default": null,
+            "description": "Framing scale with `view`/orbit: >1 zooms out, <1 zooms in. Default 1.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "ScreenshotArgs",
+        "type": "object"
+      },
+      "name": "screenshot"
+    },
+    {
+      "description": "Deprecated alias of delegate.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder the subagent works in. The\nPrototype switches its UI to this workspace if needed.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The task description for the CAD-builder agent.",
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "default": null,
+            "description": "Hard timeout for waiting on the run (seconds). Defaults to 30\nminutes; the renderer gives up on one turn after 13 minutes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder",
+          "prompt"
+        ],
+        "title": "SubagentArgs",
+        "type": "object"
+      },
+      "name": "subagent"
+    },
+    {
+      "description": "Promote a file from `folder`'s out/promoted/ outbox into its project's artifact repository (paths outside out/promoted/ are rejected). Hashes the file, uploads direct-to-GCS only if not already stored, then registers the artifact row. Repeated calls for an unchanged (path, sha256) pair are a cheap no-op.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "Absolute path of the workspace folder the file lives in.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Absolute path, or a path relative to `folder`, of the\nfile to promote. Must resolve inside `<workspace>/out/promoted/`.",
+            "type": "string"
+          },
+          "repository_id": {
+            "default": null,
+            "description": "Project (repository) id to promote into. Defaults to the\nworkspace's resolved project when omitted.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder",
+          "path"
+        ],
+        "title": "PromoteFileArgs",
+        "type": "object"
+      },
+      "name": "upload_artifact"
+    },
+    {
+      "description": "Add an interface to a part in the editing viewer (Model › Interfaces › Add interface): an anchor at `point` with +Z along `normal` (part frame, mm), or on an existing `anchor`, carrying a typed interface (`type` + `params`, optional `group`, `required`). Works on hand-drawn parts (sketch + extrude) so they connect like library parts; Sync writes `part.add_interface(Type(...), part.add_anchor(make_anchor(...)))`. Returns {ok, ref, interface} (`ref` is what viewer_connect takes) or {ok:false, error}. Clicks work too: `interfaces:add`, then `addiface:*` fields and `addiface:ok`.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "anchor": {
+            "default": null,
+            "description": "Or an anchor the part already has (no interface on it yet).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "component": {
+            "description": "The part: its key (`new/Part/1`), its name (`part_1`), or `assembly` / `part`\nfor the document root. A hand-drawn part works like a library part.",
+            "type": "string"
+          },
+          "group": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "description": "Name of the new anchor (= the interface's name).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "normal": {
+            "default": null,
+            "description": "...and its +Z (the face's outward normal / the hole axis out of the\nmaterial). Default +Z.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "params": {
+            "default": null,
+            "description": "Its params, e.g. `{\"size\": \"M5\"}`, `{\"model\": \"608\"}`, `{\"d\": 8}`."
+          },
+          "point": {
+            "default": null,
+            "description": "Where, in the part's frame (mm): the anchor origin...",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "required": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "type": {
+            "description": "Interface type: `PlaneFace`, `ScrewHole`, `BearingSeat`, `RodHole`, `Shaft`, ...\n(or a library's own type).",
+            "type": "string"
+          },
+          "workspace": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "component",
+          "type"
+        ],
+        "title": "ViewerAddInterfaceArgs",
+        "type": "object"
+      },
+      "name": "viewer_add_interface"
+    },
+    {
+      "description": "Click the 3D canvas of the editing viewer with real pointer events (hover, then press), so it goes through the same picking as a mouse: place a sketch point (`sketch: [x, y]` in mm on the plane being sketched), pick a face / edge / anchor (`world: [x, y, z]` in mm), or click a pixel (`pixel` from the canvas' top-left, or `fraction` of its size). Refuses points off the canvas or under a panel. Returns {ok, at:{x,y}} (canvas pixels).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auto_zoom": {
+            "default": null,
+            "description": "Zoom out first when a `sketch` / `world` point is off the canvas or\nunder a panel. Default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "double": {
+            "default": false,
+            "description": "Double-click.",
+            "type": "boolean"
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fraction": {
+            "default": null,
+            "description": "Fractions (0..1) of the canvas' width and height.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pixel": {
+            "default": null,
+            "description": "Pixel offset from the canvas' top-left corner.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sketch": {
+            "default": null,
+            "description": "Plane-local coordinates (mm) on the plane being sketched — places\nsketch points, picks the sketch's dots and lines.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "world": {
+            "default": null,
+            "description": "A world point (mm), e.g. a point on a face or edge to pick it.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "title": "ViewerCanvasClickArgs",
+        "type": "object"
+      },
+      "name": "viewer_canvas_click"
+    },
+    {
+      "description": "Scroll the mouse wheel over the editing viewer's 3D canvas to zoom: positive `steps` zoom out, negative zoom in, at `fraction` of the canvas (default centre). Returns {ok, steps}.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fraction": {
+            "default": null,
+            "description": "Where to scroll, as fractions (0..1) of the canvas; default its centre.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "steps": {
+            "description": "Mouse-wheel notches: positive zooms out, negative zooms in.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "title": "ViewerCanvasWheelArgs",
+        "type": "object"
+      },
+      "name": "viewer_canvas_wheel"
+    },
+    {
+      "description": "The editing viewer's Check list: the last build's assembly.check() issues plus the live draft checks (loops that do not close with their gap, unconnected parts, required interfaces left free, parts placed by coordinates). Returns {ok, count, errors, issues:[{severity, code, interfaces, components, delta, message, fix}]}.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ViewerCheckArgs",
+        "type": "object"
+      },
+      "name": "viewer_check"
+    },
+    {
+      "description": "Click one control of the editing viewer, like a person: a ribbon tab or button (start a Sketch, Extrusion, Fillet…), a variant in a dropdown, a form's OK / Cancel, a timeline item, Finish sketch, Sync to code. `target` is an id from viewer_list_controls or `text:<visible text>`. Returns {ok, clicked} or {ok:false, error} (e.g. the button is disabled, with its reason).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "button": {
+            "default": null,
+            "description": "`right` for a context menu. Default `left`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "double": {
+            "default": false,
+            "description": "Double-click (e.g. a timeline item opens its properties).",
+            "type": "boolean"
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "The control: its id from `viewer_list_controls` (e.g. `button:Extrusion`,\n`ribbon:tab:sketch`, `form:ok`, `history:new/Extrusion/1`), or\n`text:<visible text>` (e.g. `text:Finish`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "ViewerClickArgs",
+        "type": "object"
+      },
+      "name": "viewer_click"
+    },
+    {
+      "description": "Connect two interfaces in the editing viewer, the same edit as Assemble › Connect: the mate rule gives the joint; the part not placed yet is placed by it; two placed parts make a checked loop (refused when it does not close, with the gap). Returns {ok, connect, issues} (issues: the check list after it, [{severity, code, interfaces, components, delta, message, fix}]) or {ok:false, error, issues?}.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "a": {
+            "description": "First interface: `<component>:<name>` (or its glyph id `interface:<component>:<name>`).",
+            "type": "string"
+          },
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "b": {
+            "description": "Second interface. The side that is not placed yet is placed by the rule's joint;\nboth placed closes a checked loop.",
+            "type": "string"
+          },
+          "dof": {
+            "default": null,
+            "description": "The joint's DOF: a number (its first DOF: slider offset mm, revolute angle rad)\nor an object (`{\"offset\": 200}`)."
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "a",
+          "b"
+        ],
+        "title": "ViewerConnectArgs",
+        "type": "object"
+      },
+      "name": "viewer_connect"
+    },
+    {
+      "description": "Type a value into a field of the editing viewer (a form's Length, End, Radius…, a sketch dimension's on-canvas input, a checkbox) and press Enter to commit it (submit=false to only type). Returns {ok, control} with the field's new value.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submit": {
+            "default": null,
+            "description": "Press Enter after typing (commits value fields). Default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "The field: an id from `viewer_list_controls` (e.g. `create:field:end`,\n`sketch:annotation:input:…`) or `text:<label>`. A wrapper's inner\ninput is used. Checkboxes take `true` / `false`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The text to type (numbers may carry a unit or be an expression where\nthe field accepts one).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "value"
+        ],
+        "title": "ViewerFillArgs",
+        "type": "object"
+      },
+      "name": "viewer_fill"
+    },
+    {
+      "description": "List the controls on screen in CADbuildr Prototype's editing viewer — ribbon tabs and buttons (`ribbon:tab:<id>`, `button:<command>`), form fields (`create:field:<path>`), form buttons (`form:ok`, `form:cancel`), timeline items (`history:<key>`), sketch-mode controls (`sketch:*`), status bar (`status:send`, `status:undo`…). Returns {ok, count, controls:[{id, kind, label, value?, checked?, disabled?, active?}]}. Use the ids with viewer_click / viewer_fill. Disabled buttons are listed with disabled=true.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filter": {
+            "default": null,
+            "description": "Keep only controls whose id or label contains this text\n(case-insensitive), e.g. `button:`, `sketch:`, `history:`, `create:field`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "description": "Workspace to act on. Optional: when omitted the tool acts on what is on\nscreen; when given and not on screen, the app switches to it first.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ViewerListControlsArgs",
+        "type": "object"
+      },
+      "name": "viewer_list_controls"
+    },
+    {
+      "description": "List the interfaces of the assembly in CADbuildr Prototype's editing viewer (typed mating sites: ScrewHole, RodHole, Shaft, BearingSeat...), optionally of one `component`, of one `type`, or marked compatible with an interface (`compatible_with`, with the reason when not). Returns {ok, count, interfaces:[{ref, control, component, componentName, name, type, params, group?, required?, compatible?, reason?}]}. `ref` is what viewer_connect takes; `control` is the glyph's id for viewer_click.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compatible_with": {
+            "default": null,
+            "description": "An interface (`<component>:<name>`): mark each other one compatible or\nnot under the mate rules, with the reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "component": {
+            "default": null,
+            "description": "Keep the interfaces of this component (its key, e.g. `new/SmoothRod/1`,\nits name, or `assembly` for the root).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "default": null,
+            "description": "Keep this interface type (`ScrewHole`, `RodHole`, ...).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ViewerListInterfacesArgs",
+        "type": "object"
+      },
+      "name": "viewer_list_interfaces"
+    },
+    {
+      "description": "Press a key in the editing viewer (Enter, Escape to leave a tool, End to jump the timeline, ctrl+z…), sent to `target` or the focused element. Returns {ok}.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ctrl": {
+            "default": false,
+            "type": "boolean"
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "Key name as in KeyboardEvent.key: `Enter`, `Escape`, `End`, `Delete`, `z`…",
+            "type": "string"
+          },
+          "meta": {
+            "default": false,
+            "type": "boolean"
+          },
+          "shift": {
+            "default": false,
+            "type": "boolean"
+          },
+          "target": {
+            "default": null,
+            "description": "Control to send it to (id or `text:`); default the focused element.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "ViewerPressKeyArgs",
+        "type": "object"
+      },
+      "name": "viewer_press_key"
+    },
+    {
+      "description": "Save a hand-drawn part (drawn in the viewer since the last Sync) to a local library: its features become an @part class `class_name` (the chosen numbers its inputs) in an existing local library (`library_dir`) or a new one next to the project (`new_library: {name, dir?}`: pyproject + entry point + git init, added to the project as an editable desktop-only path source). The part is then replaced in place by an instance of the class (same placement and connections; undo restores it); Sync writes `deck_1 = Deck(...)`. Without `class_name`: {ok:false, literals:[{index, label, value, path}]} to choose inputs. Returns {ok, item, importLine, file, library}. Clicks work too: `library:save-part`, `library:save:*`.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "class_name": {
+            "default": null,
+            "description": "The class to write (`DeckPlate`). Leave it out to get the part's numbers\n(`literals: [{index, label, value, path}]`) to pick inputs from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "component": {
+            "description": "The hand-drawn part (drawn in the viewer since the last Sync): key or name.",
+            "type": "string"
+          },
+          "inputs": {
+            "default": null,
+            "description": "Numbers made inputs: `[{\"index\": 4, \"name\": \"thickness\"}]` (index from `literals`)."
+          },
+          "library_dir": {
+            "default": null,
+            "description": "An existing local library folder (relative to the project)...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "new_library": {
+            "default": null,
+            "description": "...or a new library made next to the project: `{\"name\": \"my-parts\", \"dir\": \"../my-parts\"}`."
+          },
+          "workspace": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "component"
+        ],
+        "title": "ViewerSavePartArgs",
+        "type": "object"
+      },
+      "name": "viewer_save_part_to_library"
+    },
+    {
+      "description": "Turn the editing viewer's camera to a standard view (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) and fit the model (fit=false to keep the zoom). Returns {ok, view}.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fit": {
+            "default": null,
+            "description": "Fit the model in the view afterwards (the View tab's Fit). Default true.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "`iso`, `top`, `bottom`, `front`, `back`, `left` or `right`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "title": "ViewerSetViewArgs",
+        "type": "object"
+      },
+      "name": "viewer_set_view"
+    },
+    {
+      "description": "Write a UTF-8 file into a workspace (parent folders created, existing file overwritten) and show it in CADbuildr Prototype: the UI switches to `folder` if needed, the file tree refreshes and the editor opens the file. Prefer this over your own filesystem tools so the user sees what you build (files written by other means still appear, ~1s later, via the Prototype's folder watcher). Does not run the file — call run_python_file next to render it.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "default": null,
+            "description": "Short label for the calling agent/session (see `screenshot`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "description": "Full UTF-8 file content (overwrites).",
+            "type": "string"
+          },
+          "folder": {
+            "description": "Absolute path of the workspace folder to write into. The Prototype\nswitches its UI to this workspace if needed.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Workspace-relative path of the file (parent folders are created).\nMust stay inside the workspace.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder",
+          "path",
+          "content"
+        ],
+        "title": "WriteFileArgs",
+        "type": "object"
+      },
+      "name": "write_file"
+    }
+  ]
+}
