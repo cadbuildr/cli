@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Pins the headless renderer that reports the kernel and the mesh cache key. 0.3.0 still pinned the earlier renderer, so its `artifact build` writes null for `kernel`, `kernelVersion` and `meshCacheKey`. Run `cadbuildr mcp --install-browser` again after upgrading to get the new renderer.
+
 ## 0.3.0
 
 - `artifact build`: each manifest entry now names the kernel that really meshed it (`kernel`), that kernel's version (`kernelVersion`) and the mesh cache key of its `dag.json` (`meshCacheKey`, the key kernel-api and `@cadbuildr/sdk-react` compute). A page that holds a DAG can tell from the key that a built mesh is the mesh of that DAG. 0.2.0 wrote `"kernel": "replicad"` for every entry although the viewer meshes with IronStream by default.

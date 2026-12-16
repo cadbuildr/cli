@@ -1,6 +1,6 @@
 [project]
 name = "cadbuildr-cli"
-version = "0.3.0"
+version = "0.3.1"
 description = "The cadbuildr command line: create, publish and manage CADbuildr Hub projects, upload and download artifacts, find libraries"
 readme = "README.md"
 requires-python = ">=3.10.0,<4.0.0"
