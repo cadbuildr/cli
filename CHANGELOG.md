@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- `artifact build`: each manifest entry now names the kernel that really meshed it (`kernel`), that kernel's version (`kernelVersion`) and the mesh cache key of its `dag.json` (`meshCacheKey`, the key kernel-api and `@cadbuildr/sdk-react` compute). A page that holds a DAG can tell from the key that a built mesh is the mesh of that DAG. 0.2.0 wrote `"kernel": "replicad"` for every entry although the viewer meshes with IronStream by default.
+- `artifact build --kernel ironstream|replicad`: choose the kernel. `replicad` is kernel-api's kernel, so its keys equal kernel-api's.
+- The three fields are null with a headless renderer older than this release's pin, which cannot tell.
+
 ## 0.2.0
 
 First PyPI release: `uv tool install cadbuildr-cli`.

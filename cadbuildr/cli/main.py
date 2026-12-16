@@ -703,6 +703,7 @@ def cmd_artifact_build(args: argparse.Namespace, ctx: Context) -> int:
         project=args.project,
         commit=args.commit,
         step=not args.no_step,
+        kernel=args.kernel,
     )
     if wants_json(args):
         output.print_json(manifest)
@@ -1547,6 +1548,12 @@ def build_parser(
         help="A headless viewer build to use instead of the installed one.",
     )
     bld.add_argument("--no-step", action="store_true", help="Skip the STEP files.")
+    bld.add_argument(
+        "--kernel",
+        choices=["ironstream", "replicad"],
+        help="The CAD kernel that meshes. Default: the viewer's own (ironstream). "
+        "replicad is kernel-api's kernel, so its mesh cache keys equal kernel-api's.",
+    )
     bld.set_defaults(func=cmd_artifact_build)
     up = art.add_parser(
         "upload",

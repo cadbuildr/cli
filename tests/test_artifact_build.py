@@ -18,6 +18,7 @@ from cadbuildr.cli import main as cli
 from cadbuildr.cli.mcp import runner
 
 CUBE = {"vertices": [0, 0, 0, 1, 0, 0, 0, 1, 0], "triangles": [0, 1, 2]}
+KERNEL = {"kernel": "ironstream", "kernelVersion": "0.1.0", "meshCacheKey": "v2:abc"}
 PNG = b"\x89PNG fake"
 
 
@@ -28,15 +29,27 @@ def _b64(data: bytes) -> str:
 class FakeViewer:
     """Answers like the renderer page's `window.__cadbuildrHeadless`."""
 
-    def __init__(self, parts: list[dict[str, Any]], **overrides: Any) -> None:
+    def __init__(
+        self,
+        parts: list[dict[str, Any]],
+        kernel: Any = KERNEL,
+        **overrides: Any,
+    ) -> None:
         self.parts = parts
+        # None: a viewer build from before the `meshCacheKey` call.
+        self.kernel = kernel
         self.overrides = overrides
         self.calls: list[tuple[str, Any]] = []
+
+    async def supports(self, method: str) -> bool:
+        return method != "meshCacheKey" or self.kernel is not None
 
     async def call(self, method: str, payload: Any = None) -> Any:
         self.calls.append((method, payload))
         if method in self.overrides:
             return self.overrides[method]
+        if method == "meshCacheKey":
+            return self.kernel
         if method == "show":
             return {"status": "accepted", "rev": 1, "processing_errors": []}
         if method == "screenshot":
@@ -193,6 +206,52 @@ def test_dag_is_written_without_library_stamps() -> None:
     assert artifact_build.strip_library_refs(plain) is plain
 
 
+def test_entry_names_the_kernel_that_meshed_it_and_the_key_of_its_dag(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stamped = {
+        "rootNodeId": "r",
+        "DAG": {"r": {"type": "PartRoot", "deps": {"library": "l"}}, "l": {}},
+    }
+
+    async def run_file(folder: Path, file: Path, python: str) -> dict[str, Any]:
+        return {"ok": True, "dag": stamped}
+
+    monkeypatch.setattr(runner, "run_file", run_file)
+    viewer = FakeViewer([{"name": "a", **CUBE}])
+    entry = _build(project, viewer, ["main.py"], step=False)["entries"][0]
+    assert {key: entry[key] for key in KERNEL} == KERNEL
+    # The key is asked for the DAG that dag.json holds: the one a kernel compiles.
+    asked = [
+        payload["dag"] for method, payload in viewer.calls if method == "meshCacheKey"
+    ]
+    written = json.loads(
+        (project / "site" / "cadbuildr" / "main" / "dag.json").read_text()
+    )
+    assert asked == [written] and "library" not in written["DAG"]["r"]["deps"]
+
+
+def test_a_viewer_without_the_key_call_leaves_the_kernel_fields_null(
+    project: Path,
+) -> None:
+    viewer = FakeViewer([{"name": "a", **CUBE}], kernel=None)
+    entry = _build(project, viewer, ["main.py"], step=False)["entries"][0]
+    assert (entry["kernel"], entry["kernelVersion"], entry["meshCacheKey"]) == (
+        None,
+        None,
+        None,
+    )
+    assert "meshCacheKey" not in [method for method, _ in viewer.calls]
+
+
+def test_the_asked_kernel_must_be_the_one_that_built(project: Path) -> None:
+    viewer = FakeViewer([{"name": "a", **CUBE}])
+    with pytest.raises(artifact_build.BuildError, match="ironstream built the model"):
+        _build(project, viewer, ["main.py"], step=False, kernel="replicad")
+    entry = _build(project, viewer, ["main.py"], step=False, kernel="ironstream")
+    assert entry["entries"][0]["kernel"] == "ironstream"
+
+
 def test_glb_shares_geometry_between_instances(project: Path) -> None:
     moved = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 8, 0, 0, 1]
     parts = [
@@ -342,6 +401,8 @@ def test_command_needs_no_hub(
             "-o",
             "site/cadbuildr",
             "--no-step",
+            "--kernel",
+            "replicad",
             "--json",
         ],
         session=NoNetwork(),
@@ -351,5 +412,6 @@ def test_command_needs_no_hub(
         seen["files"] == ["a.py"]
         and seen["output"] == "site/cadbuildr"
         and seen["step"] is False
+        and seen["kernel"] == "replicad"
     )
     assert json.loads(capsys.readouterr().out)["version"] == 1

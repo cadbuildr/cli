@@ -20,7 +20,7 @@ so the folder can be served from anywhere:
       "entries": [{
         "id": "fort", "title": "Fort", "source": "examples/fort.py",
         "params": {"courses": 6},         # the values this build used
-        "kernel": "replicad", "kernelVersion": null, "meshCacheKey": null,
+        "kernel": "ironstream", "kernelVersion": "0.1.0", "meshCacheKey": "v2:<sha256>",
         "parts": 412, "triangles": 51234,
         "artifacts": {
           "mesh":      {"url": "fort/mesh.json", "format": "kernel-json", "bytes": 1, "sha256": "…"},
@@ -35,6 +35,16 @@ so the folder can be served from anywhere:
 
 `mesh` is always there; a reader ignores fields and artifacts it does not
 know. Only additions are made within version 1.
+
+`kernel` is the kernel that meshed the entry: the viewer's default, or the
+one asked for with `--kernel`. `kernelVersion` is that kernel package's
+version, and `meshCacheKey` is the key kernel-api and the SDK compute for
+this kernel, this version, default mesh settings and the DAG in `dag.json`.
+A page that holds a DAG computes the key with the entry's `kernel` and
+`kernelVersion`: the same key means the built mesh is the mesh of its DAG. It
+equals kernel-api's own key only when the entry was built with kernel-api's
+kernel at its version (`--kernel replicad`). The three are null when the
+viewer build cannot tell (one from before cadbuildr-cli 0.3).
 
 The mesh file (`kernel-json`) has the shape kernel-api answers for
 `format: "json"`, so a viewer that draws one draws the other (the SDK's
@@ -256,6 +266,22 @@ def strip_library_refs(dag: Any) -> Any:
     return {**dag, "DAG": stripped} if changed else dag
 
 
+KERNEL_FIELDS = ("kernel", "kernelVersion", "meshCacheKey")
+
+
+async def built_by(renderer: Any, dag: Any) -> dict[str, Any]:
+    """The kernel that meshed the model on screen, its version, and the mesh cache key of `dag` for it.
+
+    Asked of the viewer, which computes the key with the code kernel-api and
+    the SDK use. A viewer build without the call cannot tell: all three are None.
+    """
+    reply = None
+    if await renderer.supports("meshCacheKey"):
+        reply = await renderer.call("meshCacheKey", {"dag": dag})
+    info = reply if isinstance(reply, dict) else {}
+    return {key: info.get(key) or None for key in KERNEL_FIELDS}
+
+
 def _pad(data: bytes, fill: bytes) -> bytes:
     return data + fill * (-len(data) % 4)
 
@@ -411,7 +437,14 @@ def _safe_name(name: str) -> str:
 
 
 async def build_entry(
-    entry: Entry, folder: Path, out: Path, renderer: Any, python: str, *, step: bool
+    entry: Entry,
+    folder: Path,
+    out: Path,
+    renderer: Any,
+    python: str,
+    *,
+    step: bool,
+    kernel: Optional[str] = None,
 ) -> dict[str, Any]:
     value = await runner.run_file(folder, entry.file, python)
     if not value.get("ok"):
@@ -457,11 +490,17 @@ async def build_entry(
 
     files["glb"] = _described(out, base / "model.glb", glb(mesh))
 
+    compiled = strip_library_refs(dag)
     files["dag"] = _described(
         out,
         base / "dag.json",
-        json.dumps(strip_library_refs(dag), separators=(",", ":")).encode(),
+        json.dumps(compiled, separators=(",", ":")).encode(),
     )
+    built = await built_by(renderer, compiled)
+    if kernel and built["kernel"] and built["kernel"] != kernel:
+        raise BuildError(
+            f"{entry.source}: asked for the {kernel} kernel, but {built['kernel']} built the model"
+        )
 
     width, height = THUMBNAIL
     shot = await renderer.call(
@@ -524,9 +563,7 @@ async def build_entry(
         "title": entry.title,
         "source": entry.source,
         "params": entry.params,
-        "kernel": "replicad",
-        "kernelVersion": None,
-        "meshCacheKey": None,
+        **built,
         "parts": len(mesh["partInstances"]),
         "triangles": triangles,
         "artifacts": files,
@@ -567,12 +604,15 @@ async def build(
     project: Optional[str] = None,
     commit: Optional[str] = None,
     step: bool = True,
+    kernel: Optional[str] = None,
     log: Any = None,
 ) -> dict[str, Any]:
     """Build every entry into `out` and write `out/manifest.json`; returns the manifest."""
     built = []
     for entry in entries:
-        result = await build_entry(entry, folder, out, renderer, python, step=step)
+        result = await build_entry(
+            entry, folder, out, renderer, python, step=step, kernel=kernel
+        )
         built.append(result)
         if log:
             size = sum(a["bytes"] for a in result["artifacts"].values())
@@ -608,6 +648,7 @@ def run(
     project: Optional[str] = None,
     commit: Optional[str] = None,
     step: bool = True,
+    kernel: Optional[str] = None,
 ) -> dict[str, Any]:
     folder = Path(directory).expanduser().resolve()
     if not folder.is_dir():
@@ -618,7 +659,7 @@ def run(
     interpreter = runner.resolve_python(folder, python)
 
     async def go() -> dict[str, Any]:
-        renderer = Renderer(renderer_dir)
+        renderer = Renderer(renderer_dir, kernel=kernel)
         try:
             return await build(
                 folder,
@@ -629,6 +670,7 @@ def run(
                 project=project,
                 commit=commit,
                 step=step,
+                kernel=kernel,
                 log=lambda line: print(line, file=sys.stderr),
             )
         finally:

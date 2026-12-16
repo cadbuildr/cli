@@ -145,6 +145,10 @@ calls no CADbuildr service.
   `cadbuildr.foundation.parameters`) is copied next to the entry and gives it
   its title and default values.
 - The Python is the folder's `.venv`, or `--python`. `--no-step` skips STEP.
+- `--kernel ironstream|replicad`: the kernel that meshes. The default is the
+  viewer's own (IronStream). Each entry records its `kernel`, `kernelVersion`
+  and `meshCacheKey`, the key kernel-api and the SDK compute for that kernel
+  and the entry's `dag.json`; with `--kernel replicad` it equals kernel-api's.
 - Every `url` in the manifest is relative to the manifest. The mesh has the
   shape kernel-api answers for `format: "json"`; the GLB is in metres, Y up.
   The format is described at the top of `cadbuildr/cli/artifact_build.py`.

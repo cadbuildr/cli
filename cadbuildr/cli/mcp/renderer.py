@@ -91,8 +91,12 @@ def _safe_extract(archive: tarfile.TarFile, target: Path) -> None:
     root = target.resolve()
     for member in archive.getmembers():
         dest = (target / member.name).resolve()
-        if not (member.isfile() or member.isdir()) or (dest != root and root not in dest.parents):
-            raise RendererUnavailable(f"refusing unexpected entry in the renderer archive: {member.name}")
+        if not (member.isfile() or member.isdir()) or (
+            dest != root and root not in dest.parents
+        ):
+            raise RendererUnavailable(
+                f"refusing unexpected entry in the renderer archive: {member.name}"
+            )
     if sys.version_info >= (3, 12):
         archive.extractall(target, filter="data")
     else:
@@ -114,7 +118,9 @@ def install_renderer(force: bool = False) -> Path:
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         archive_path = Path(tmp) / "renderer.tar.gz"
         digest = hashlib.sha256()
-        with urllib.request.urlopen(pin["url"], timeout=120) as response, archive_path.open("wb") as out:
+        with urllib.request.urlopen(
+            pin["url"], timeout=120
+        ) as response, archive_path.open("wb") as out:
             for chunk in iter(lambda: response.read(1 << 20), b""):
                 digest.update(chunk)
                 out.write(chunk)
@@ -132,7 +138,10 @@ def install_renderer(force: bool = False) -> Path:
         if target.exists():
             shutil.rmtree(target)
         staging.rename(target)
-    print(f"installed the headless renderer {pin.get('version', '')} in {target}", file=sys.stderr)
+    print(
+        f"installed the headless renderer {pin.get('version', '')} in {target}",
+        file=sys.stderr,
+    )
     return target
 
 
@@ -166,8 +175,11 @@ class Renderer:
         *,
         width: int = 1280,
         height: int = 960,
+        kernel: Optional[str] = None,
     ) -> None:
         self._explicit_dir = renderer_dir
+        # None: the viewer's own default kernel.
+        self._kernel = kernel
         self._size = {"width": width, "height": height}
         self._lock = asyncio.Lock()
         self._page: Any = None
@@ -199,6 +211,12 @@ class Renderer:
                 f"could not start Chromium ({exc}). Run `cadbuildr mcp --install-browser`."
             ) from exc
         page = await self._browser.new_page(viewport=self._size, device_scale_factor=1)
+        if self._kernel:
+            # The switch the desktop app sets from CADBUILDR_CAD_KERNEL; the
+            # viewer reads it when it starts its kernel.
+            await page.add_init_script(
+                f"window.__CADBUILDR_CAD_KERNEL__ = {json.dumps(self._kernel)};"
+            )
         page.on("console", lambda msg: self._remember(f"{msg.type}: {msg.text}"))
         page.on("pageerror", lambda err: self._remember(f"pageerror: {err}"))
         await page.goto(f"http://127.0.0.1:{port}/{PAGE}")
@@ -219,6 +237,18 @@ class Renderer:
             script = "([m, p]) => window.__cadbuildrHeadless[m](p)"
             return await asyncio.wait_for(
                 self._page.evaluate(script, [method, payload]), CALL_TIMEOUT_S
+            )
+
+    async def supports(self, method: str) -> bool:
+        """Whether this renderer build has `window.__cadbuildrHeadless[method]`."""
+        async with self._lock:
+            if self._page is None:
+                await self._start()
+            script = "(m) => typeof window.__cadbuildrHeadless[m] === 'function'"
+            return bool(
+                await asyncio.wait_for(
+                    self._page.evaluate(script, method), CALL_TIMEOUT_S
+                )
             )
 
     async def close(self) -> None:
