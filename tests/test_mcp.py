@@ -206,7 +206,9 @@ def _pin(monkeypatch, tmp_path: Path, archive: Path, sha256: str | None = None) 
 def test_install_renderer_downloads_the_pinned_build(monkeypatch, tmp_path):
     from cadbuildr.cli.mcp import renderer
 
-    archive = _renderer_archive(tmp_path, {"headless.html": b"<html></html>", "assets/app.js": b"1"})
+    archive = _renderer_archive(
+        tmp_path, {"headless.html": b"<html></html>", "assets/app.js": b"1"}
+    )
     _pin(monkeypatch, tmp_path, archive)
     with pytest.raises(renderer.RendererUnavailable, match="--install-browser"):
         renderer.find_renderer_dir()
@@ -229,7 +231,9 @@ def test_install_renderer_refuses_a_changed_archive(monkeypatch, tmp_path):
 def test_install_renderer_refuses_paths_outside_the_cache(monkeypatch, tmp_path):
     from cadbuildr.cli.mcp import renderer
 
-    archive = _renderer_archive(tmp_path, {"headless.html": b"x", "../escape.txt": b"x"})
+    archive = _renderer_archive(
+        tmp_path, {"headless.html": b"x", "../escape.txt": b"x"}
+    )
     _pin(monkeypatch, tmp_path, archive)
     with pytest.raises(renderer.RendererUnavailable, match="unexpected entry"):
         renderer.install_renderer()
@@ -241,5 +245,93 @@ def test_packaged_renderer_pin_is_well_formed():
     assert set(pin) == {"version", "url", "sha256"}
     if pin["url"]:
         # The public download host the desktop app's installers are served from.
-        assert pin["url"].startswith("https://storage.googleapis.com/cadbuildr-desktop-releases/headless-renderer/")
+        assert pin["url"].startswith(
+            "https://storage.googleapis.com/cadbuildr-desktop-releases/headless-renderer/"
+        )
         assert len(pin["sha256"]) == 64
+
+
+# -- cadbuildr render / measure ------------------------------------------------
+
+
+class _FakeRenderer:
+    """Answers like the headless page; records what it was asked."""
+
+    calls: list = []
+
+    def __init__(self, *_: object, **__: object) -> None:
+        pass
+
+    async def call(self, method, payload=None):
+        _FakeRenderer.calls.append((method, payload))
+        if method == "screenshot":
+            return {"image_base64": "iVBORw0K"}
+        if method == "exportModel":
+            return {"measure": {"total": {"volume": 1000.0}}}
+        return {"status": "accepted", "rev": 1}
+
+    async def close(self) -> None:
+        pass
+
+
+@pytest.fixture
+def verb_workspace(monkeypatch, tmp_path):
+    from cadbuildr.cli.mcp import runner, verbs
+
+    async def fake_run(folder, absolute, python):
+        return {"ok": True, "dag": {"nodes": {}}}
+
+    monkeypatch.setattr(verbs, "Renderer", _FakeRenderer)
+    monkeypatch.setattr(runner, "run_file", fake_run)
+    _FakeRenderer.calls = []
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "bracket.py").write_text("show(None)\n")
+    return tmp_path
+
+
+def test_render_writes_a_png_per_view(verb_workspace, capsys):
+    from cadbuildr.cli import main as cli
+
+    ws = str(verb_workspace)
+    assert (
+        cli.main(["render", "parts/bracket.py", "--workspace", ws, "--view", "top"])
+        == 0
+    )
+    assert (
+        cli.main(["render", "parts/bracket.py", "--workspace", ws, "--azimuth", "90"])
+        == 0
+    )
+    assert (
+        (verb_workspace / "out" / "bracket-top.png").read_bytes().startswith(b"\x89PNG")
+    )
+    assert (verb_workspace / "out" / "bracket-az90-el0.png").is_file()
+    shots = [p for m, p in _FakeRenderer.calls if m == "screenshot"]
+    assert shots[0]["view"] == "top" and shots[1]["azimuth"] == 90
+
+
+def test_measure_prints_the_tool_reply(verb_workspace, capsys):
+    from cadbuildr.cli import main as cli
+
+    code = cli.main(
+        [
+            "measure",
+            "parts/bracket.py",
+            "--workspace",
+            str(verb_workspace),
+            "--density",
+            "2.7",
+        ]
+    )
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["total"]["volume"] == 1000.0
+    ((method, payload),) = [c for c in _FakeRenderer.calls if c[0] == "exportModel"]
+    assert payload["format"] == "measure" and payload["density"] == 2.7
+
+
+def test_render_reports_tool_errors(verb_workspace, capsys):
+    from cadbuildr.cli import main as cli
+
+    assert (
+        cli.main(["render", "../elsewhere.py", "--workspace", str(verb_workspace)]) == 1
+    )
+    assert "path_not_allowed" in capsys.readouterr().err

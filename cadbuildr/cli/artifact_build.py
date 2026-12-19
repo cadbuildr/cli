@@ -82,7 +82,12 @@ from typing import Any, Optional
 
 from cadbuildr.cli import artifacts, hub
 from cadbuildr.cli.mcp import runner
-from cadbuildr.cli.mcp.renderer import Renderer, RendererUnavailable, renderer_pin
+from cadbuildr.cli.mcp.renderer import (
+    CALL_TIMEOUT_S,
+    Renderer,
+    RendererUnavailable,
+    renderer_pin,
+)
 
 MANIFEST_VERSION = 1
 MESH_FORMAT = "kernel-json"
@@ -594,6 +599,51 @@ def foundation_version(python: str) -> Optional[str]:
     return done.stdout.strip() or None
 
 
+STORY_PATH = "cadbuildr/story.yaml"
+
+
+async def manifest_problems(
+    manifest: dict[str, Any], folder: Path, out: Path, renderer: Any, log: Any = None
+) -> list[str]:
+    """What a player would get wrong with this manifest; warnings go to `log`.
+
+    The player (sdk-react `pickArtifactEntry`) plays the first entry when
+    `default` names none, so a dropped default fails here instead of silently
+    showing another model. The story is checked by the viewer's `checkStory`,
+    the story code the player runs: its `entry:` must be a built entry and
+    every anchor must name a part of it.
+    """
+    warn = log or (lambda line: None)
+    ids = [e["id"] for e in manifest["entries"]]
+    default = manifest.get("default")
+    problems = []
+    if default is None:
+        warn("manifest has no default entry: the first entry plays")
+    elif default not in ids:
+        problems.append(
+            f"manifest default {default!r} names no entry ({', '.join(ids)})"
+        )
+    story = folder / STORY_PATH
+    if not story.is_file():
+        return problems
+    if not await renderer.supports("checkStory"):
+        warn(f"{STORY_PATH} not checked: this viewer build cannot check stories")
+        return problems
+    parts = {
+        e["id"]: [
+            {k: p[k] for k in ("id", "name", "path")}
+            for p in json.loads((out / e["artifacts"]["mesh"]["url"]).read_text())[
+                "partInstances"
+            ]
+        ]
+        for e in manifest["entries"]
+    }
+    reply = await renderer.call(
+        "checkStory", {"text": story.read_text(), "entries": parts, "default": default}
+    )
+    return problems + [f"{STORY_PATH}: {p}" for p in reply or []]
+
+
 async def build(
     folder: Path,
     out: Path,
@@ -610,9 +660,15 @@ async def build(
     """Build every entry into `out` and write `out/manifest.json`; returns the manifest."""
     built = []
     for entry in entries:
-        result = await build_entry(
-            entry, folder, out, renderer, python, step=step, kernel=kernel
-        )
+        try:
+            result = await build_entry(
+                entry, folder, out, renderer, python, step=step, kernel=kernel
+            )
+        except asyncio.TimeoutError as exc:
+            raise BuildError(
+                f"{entry.source}: the viewer did not answer in time; "
+                "give it longer with --timeout SECONDS"
+            ) from exc
         built.append(result)
         if log:
             size = sum(a["bytes"] for a in result["artifacts"].values())
@@ -632,6 +688,9 @@ async def build(
         "default": built[0]["id"],
         "entries": built,
     }
+    problems = await manifest_problems(manifest, folder, out, renderer, log)
+    if problems:
+        raise BuildError("\n".join(problems))
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
@@ -649,6 +708,7 @@ def run(
     commit: Optional[str] = None,
     step: bool = True,
     kernel: Optional[str] = None,
+    timeout: Optional[float] = None,
 ) -> dict[str, Any]:
     folder = Path(directory).expanduser().resolve()
     if not folder.is_dir():
@@ -659,7 +719,9 @@ def run(
     interpreter = runner.resolve_python(folder, python)
 
     async def go() -> dict[str, Any]:
-        renderer = Renderer(renderer_dir, kernel=kernel)
+        renderer = Renderer(
+            renderer_dir, kernel=kernel, call_timeout=timeout or CALL_TIMEOUT_S
+        )
         try:
             return await build(
                 folder,
@@ -680,5 +742,3 @@ def run(
         return asyncio.run(go())
     except RendererUnavailable as exc:
         raise BuildError(str(exc)) from exc
-    except asyncio.TimeoutError as exc:
-        raise BuildError("the viewer did not answer in time") from exc

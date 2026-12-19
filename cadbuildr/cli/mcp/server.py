@@ -222,7 +222,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("\n".join(contract.tool_names()))
         return 0
     if args.install_browser:
+        import importlib.util
         import subprocess
+
+        if importlib.util.find_spec("playwright") is None:
+            print(
+                "cadbuildr mcp --install-browser needs Playwright: "
+                "uv tool install --force 'cadbuildr-cli[mcp]' (or pip install playwright), then run it again.",
+                file=sys.stderr,
+            )
+            return 2
 
         cmd = [
             sys.executable,

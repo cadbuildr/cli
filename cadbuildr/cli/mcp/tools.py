@@ -22,7 +22,7 @@ from cadbuildr.cli.mcp.renderer import Renderer, RendererUnavailable
 Content = dict[str, Any]
 Result = tuple[list[Content], bool]
 
-MESH_FORMATS = ("json", "glb", "stl-zip", "step-zip")
+MESH_FORMATS = ("json", "glb", "stl-zip", "step-zip", "drawing")
 
 
 def text(payload: Any) -> Content:
@@ -277,6 +277,9 @@ class HeadlessTools:
                 "width": args.get("width"),
                 "height": args.get("height"),
                 "grid": args.get("grid"),
+                "show_parts": args.get("show_parts"),
+                "highlight_parts": args.get("highlight_parts"),
+                "fit_parts": args.get("fit_parts"),
                 "wait_for_paint": True,
             },
         )
@@ -314,7 +317,7 @@ class HeadlessTools:
         fmt = args.get("format") or "json"
         if fmt not in MESH_FORMATS:
             return error(
-                "invalid_input", "`format` must be json, glb, stl-zip or step-zip"
+                "invalid_input", "`format` must be json, glb, stl-zip, step-zip or drawing"
             )
         folder, meta = await self._prepare(args, "export_meshes")
         reply = await self._export(

@@ -176,8 +176,11 @@ class Renderer:
         width: int = 1280,
         height: int = 960,
         kernel: Optional[str] = None,
+        call_timeout: float = CALL_TIMEOUT_S,
     ) -> None:
         self._explicit_dir = renderer_dir
+        # Seconds one page call may take; a big model meshes for longer.
+        self._call_timeout = call_timeout
         # None: the viewer's own default kernel.
         self._kernel = kernel
         self._size = {"width": width, "height": height}
@@ -236,7 +239,7 @@ class Renderer:
                 await self._start()
             script = "([m, p]) => window.__cadbuildrHeadless[m](p)"
             return await asyncio.wait_for(
-                self._page.evaluate(script, [method, payload]), CALL_TIMEOUT_S
+                self._page.evaluate(script, [method, payload]), self._call_timeout
             )
 
     async def supports(self, method: str) -> bool:
@@ -247,9 +250,33 @@ class Renderer:
             script = "(m) => typeof window.__cadbuildrHeadless[m] === 'function'"
             return bool(
                 await asyncio.wait_for(
-                    self._page.evaluate(script, method), CALL_TIMEOUT_S
+                    self._page.evaluate(script, method), self._call_timeout
                 )
             )
+
+    async def print_document(
+        self, html: str, *, selector: str = "section.sheet", pixel_ratio: float = 2.0
+    ) -> tuple[bytes, list[bytes]]:
+        """Print an HTML document of fixed-size pages to a vector PDF, and
+        photograph each page (`selector`) for screens that show no PDF.
+
+        The same Chromium as the viewer, in a page of its own; each section
+        carries its paper size as a named CSS page."""
+        async with self._lock:
+            if self._page is None:
+                await self._start()
+            page = await self._browser.new_page(device_scale_factor=pixel_ratio)
+            try:
+                await page.set_content(html, wait_until="load")
+                pdf = await page.pdf(prefer_css_page_size=True, print_background=True)
+                await page.emulate_media(media="screen")
+                shots = [
+                    await section.screenshot(type="png")
+                    for section in await page.query_selector_all(selector)
+                ]
+            finally:
+                await page.close()
+            return pdf, shots
 
     async def close(self) -> None:
         if self._browser is not None:

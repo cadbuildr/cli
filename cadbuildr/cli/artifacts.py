@@ -36,6 +36,7 @@ KINDS = (
     "video",
     "bom",
     "mesh_report",
+    "report",
     "transcript",
     "log",
     "generated_file",

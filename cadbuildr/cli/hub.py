@@ -29,13 +29,56 @@ USER_AGENT = "cadbuildr-cli"
 class HubError(RuntimeError):
     """A command the Hub answered with an error (status >= 400)."""
 
-    def __init__(self, status: int, payload: Any) -> None:
+    def __init__(
+        self,
+        status: int,
+        payload: Any,
+        *,
+        hub_url: Optional[str] = None,
+        token: Optional[str] = None,
+    ) -> None:
         self.status = status
         self.payload = payload
-        super().__init__(error_message(status, payload))
+        super().__init__(error_message(status, payload, hub_url=hub_url, token=token))
 
 
-def error_message(status: int, payload: Any) -> str:
+def sso_authorize_url(
+    payload: Any, *, hub_url: Optional[str] = None, token: Optional[str] = None
+) -> Optional[str]:
+    """For an ``sso_required`` reply, the Hub page that signs in to the
+    org and authorizes this token: ``<hub>/orgs/<org>/sso?authorize=key:<id>``
+    for a ``cbmcp_<id>_...`` key. None for any other reply."""
+    if not isinstance(payload, dict) or payload.get("error") != "sso_required":
+        return None
+    org = str(payload.get("org") or "").strip()
+    path = str(payload.get("url") or payload.get("sso_url") or "").strip()
+    if not path and org:
+        path = f"/orgs/{org}/sso"
+    if not path:
+        return None
+    base = (hub_url or config.resolve_hub_url()).rstrip("/")
+    url = path if path.startswith("http") else f"{base}{path}"
+    parts = (token or "").split("_")
+    if len(parts) >= 3 and parts[0] == "cbmcp" and parts[1] and "authorize=" not in url:
+        url += ("&" if "?" in url else "?") + f"authorize=key:{parts[1]}"
+    return url
+
+
+def error_message(
+    status: int,
+    payload: Any,
+    *,
+    hub_url: Optional[str] = None,
+    token: Optional[str] = None,
+) -> str:
+    sso = sso_authorize_url(payload, hub_url=hub_url, token=token)
+    if sso:
+        org = payload.get("org") or "This project's organization"
+        return (
+            f"{org} requires single sign-on (HTTP 403). Open {sso} in a browser, "
+            "sign in through the organization's identity provider and authorize "
+            "this token, then run the command again."
+        )
     if isinstance(payload, dict):
         text = payload.get("message") or payload.get("detail") or payload.get("error")
         if text:
@@ -115,13 +158,14 @@ def invoke(
     name: str,
     body: dict[str, Any],
     session: Any = requests,
+    timeout: float = 120,
 ) -> tuple[int, Any]:
     """Run one registry command. Returns (HTTP status, JSON reply)."""
     resp = session.post(
         f"{hub_url}/api/v1/commands/{name}",
         json=body,
         headers={"Authorization": f"Bearer {token}", "user-agent": USER_AGENT},
-        timeout=120,
+        timeout=timeout,
         allow_redirects=False,
     )
     return resp.status_code, _payload(resp)
@@ -133,9 +177,12 @@ def call(hub_url: str, token: str, name: str, body: dict[str, Any], **kw: Any) -
     if (
         status >= 300
     ):  # a redirect is never an answer (it used to read as an empty reply)
-        raise HubError(status, payload)
+        raise HubError(status, payload, hub_url=hub_url, token=token)
     if isinstance(payload, dict) and payload.get("ok") is False:
-        raise HubError(404 if payload.get("error") == "not_found" else 400, payload)
+        code = {"not_found": 404, "sso_required": 403}.get(
+            str(payload.get("error")), 400
+        )
+        raise HubError(code, payload, hub_url=hub_url, token=token)
     return payload
 
 
@@ -155,6 +202,54 @@ def git_remote_url(directory: str) -> Optional[str]:
         return None
     url = out.stdout.strip()
     return url or None
+
+
+def release_ref(directory: str) -> Optional[str]:
+    """The ref a library release builds: the local HEAD commit when
+    the remote already has it, else None (nothing pushed to release)."""
+
+    def git(*args: str) -> Optional[str]:
+        try:
+            out = subprocess.run(
+                ["git", "-C", directory, *args],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        return out.stdout.strip() or None
+
+    sha = git("rev-parse", "HEAD")
+    if not sha:
+        return None
+    # Pushed = some remote-tracking branch contains it.
+    return sha if git("branch", "-r", "--contains", sha) else None
+
+
+def release_library(
+    *,
+    hub_url: str,
+    token: str,
+    owner: str,
+    name: str,
+    ref: str,
+    session: Any = requests,
+) -> tuple[int, dict[str, Any]]:
+    """Queue the Hub index wheel of ``ref`` under the library's own
+    ``[project].version`` (``POST /pypi/<owner>/<name>/builds``), so projects
+    can depend on it by version range with no git tag."""
+    resp = session.post(
+        f"{hub_url.rstrip('/')}/pypi/{owner}/{name}/builds",
+        json={"ref": ref, "release": True},
+        headers={"Authorization": f"Bearer {token}", "user-agent": USER_AGENT},
+        timeout=30,
+        allow_redirects=False,
+    )
+    payload = _payload(resp)
+    return resp.status_code, (
+        payload if isinstance(payload, dict) else {"result": payload}
+    )
 
 
 def https_remote(url: str) -> str:
@@ -193,11 +288,19 @@ def library_metadata(directory: str) -> Optional[dict[str, Any]]:
     if data is None:
         return None
     table = data.get("tool", {}).get("cadbuildr", {}).get("library")
-    name = data.get("project", {}).get("name")
+    project = data.get("project", {})
+    name = project.get("name")
     if not isinstance(table, dict) and not name:
         return None
     table = table if isinstance(table, dict) else {}
     out: dict[str, Any] = {"distribution": name} if name else {}
+    # The import root foundation's library discovery registers; the table's
+    # own import_root still wins.
+    roots = list(
+        (project.get("entry-points", {}).get("cadbuildr.libraries") or {}).values()
+    )
+    if len(roots) == 1:
+        out["import_root"] = roots[0]
     out.update({k: table[k] for k in LIBRARY_FIELDS if k in table})
     example = table.get("example")
     if isinstance(example, str) and example:
@@ -275,6 +378,31 @@ def curate(
         json={k: v for k, v in body.items() if v is not None},
         headers={"Authorization": f"Bearer {token}", "user-agent": USER_AGENT},
         timeout=30,
+        allow_redirects=False,
+    )
+    return resp.status_code, _payload(resp)
+
+
+def promote_visuals(
+    *,
+    hub_url: str,
+    token: str,
+    cursor: Optional[str] = None,
+    force: bool = False,
+    limit: int = 10,
+    session: Any = requests,
+) -> tuple[int, Any]:
+    """Hub admins: one page of the card-visual backfill
+    (``POST /api/v1/projects/visuals``). Answers ``results`` and
+    ``next_cursor`` (None when done)."""
+    body: dict[str, Any] = {"limit": limit, "force": force}
+    if cursor:
+        body["cursor"] = cursor
+    resp = session.post(
+        f"{hub_url.rstrip('/')}/api/v1/projects/visuals",
+        json=body,
+        headers={"Authorization": f"Bearer {token}", "user-agent": USER_AGENT},
+        timeout=300,
         allow_redirects=False,
     )
     return resp.status_code, _payload(resp)

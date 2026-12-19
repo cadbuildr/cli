@@ -14,6 +14,7 @@ REGISTRY = [
         "name": f"{g}_{v}",
         "group": g,
         "verb": v,
+        "groupDescription": f"The {g} group, described by the Hub",
         "description": "Does it.",
         "inputSchema": {},
     }
@@ -56,11 +57,11 @@ def test_a_plugin_command_is_listed_with_its_package(monkeypatch, capsys) -> Non
     assert "extra Commands added by the some-package package." in out
 
 
-def test_registry_groups_have_real_help(monkeypatch, capsys) -> None:
+def test_registry_groups_take_the_hubs_help(monkeypatch, capsys) -> None:
     out = _help(monkeypatch, capsys, {})
     for group in ("org", "team", "session", "task"):
         assert f"{group} commands" not in out
-        assert cli.GROUP_HELP[group] in out
+        assert f"The {group} group, described by the Hub" in out
 
 
 def test_a_plugin_command_runs_as_its_console_script_would(monkeypatch) -> None:

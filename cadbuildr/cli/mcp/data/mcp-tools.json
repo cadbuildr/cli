@@ -126,7 +126,7 @@
           },
           "format": {
             "default": null,
-            "description": "`export_meshes` only: `json` (default; per part name, colour, world\ntransform, vertices, triangles), `glb` (one world-placed scene) or\n`stl-zip` (one world-space binary STL per part) or `step-zip` (the\nkernel's B-rep STEP per part, as the viewer's download button).",
+            "description": "`export_meshes` only: `json` (default; per part name, colour, world\ntransform, vertices, triangles), `glb` (one world-placed scene) or\n`stl-zip` (one world-space binary STL per part) or `step-zip` (the\nkernel's B-rep STEP per part, as the viewer's download button) or\n`drawing` (`drawings.json`: per part, the kernel's hidden-line\nprojections (front, back, top, bottom, left, right, iso) as SVG paths\nin millimetres, visible and hidden edges apart: what a drawing sheet\nis made of).",
             "type": [
               "string",
               "null"
@@ -158,7 +158,7 @@
       "name": "export_dag"
     },
     {
-      "description": "Export the per-part triangle meshes CADbuildr Prototype's viewer holds for `folder` — the product path for handing geometry to sims, interference checks or renderers. With `file`, runs it first (like run_python_file); without, exports what the viewer shows. Writes `<folder>/out/meshes.{json,glb,zip}` or `<folder>/out/step.zip` (`format`: json | glb | stl-zip | step-zip, the kernel's B-rep STEP per part) and returns {files, parts: [{name, color, tf, vertexCount, triangleCount, error?}], processing_errors, ok} plus the folder fields. `ok` is false when the build reported kernel errors; parts that failed to mesh are listed with `error`, never dropped.",
+      "description": "Export the per-part triangle meshes CADbuildr Prototype's viewer holds for `folder` — the product path for handing geometry to sims, interference checks or renderers. With `file`, runs it first (like run_python_file); without, exports what the viewer shows. Writes `<folder>/out/meshes.{json,glb,zip}`, `<folder>/out/step.zip` or `<folder>/out/drawings.json` (`format`: json | glb | stl-zip | step-zip, the kernel's B-rep STEP per part | drawing, the kernel's hidden-line views per part as SVG paths) and returns {files, parts: [{name, color, tf, vertexCount, triangleCount, error?}], processing_errors, ok} plus the folder fields. `ok` is false when the build reported kernel errors; parts that failed to mesh are listed with `error`, never dropped.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -184,7 +184,7 @@
           },
           "format": {
             "default": null,
-            "description": "`export_meshes` only: `json` (default; per part name, colour, world\ntransform, vertices, triangles), `glb` (one world-placed scene) or\n`stl-zip` (one world-space binary STL per part) or `step-zip` (the\nkernel's B-rep STEP per part, as the viewer's download button).",
+            "description": "`export_meshes` only: `json` (default; per part name, colour, world\ntransform, vertices, triangles), `glb` (one world-placed scene) or\n`stl-zip` (one world-space binary STL per part) or `step-zip` (the\nkernel's B-rep STEP per part, as the viewer's download button) or\n`drawing` (`drawings.json`: per part, the kernel's hidden-line\nprojections (front, back, top, bottom, left, right, iso) as SVG paths\nin millimetres, visible and hidden edges apart: what a drawing sheet\nis made of).",
             "type": [
               "string",
               "null"
@@ -670,6 +670,14 @@
               "null"
             ]
           },
+          "fit_parts": {
+            "default": null,
+            "description": "With `show_parts` and a `view` or orbit: frame the shown parts only (a\nthumbnail of one part) instead of the whole model.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "folder": {
             "description": "Absolute path of the workspace folder to capture (from\n`list_workspaces` / `open_workspace`). If it isn't the one on screen\nthe Prototype switches to it first and waits for its render.",
             "type": "string"
@@ -689,6 +697,28 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "highlight_parts": {
+            "default": null,
+            "description": "Call out the parts these name filters match (as `show_parts`): they keep\ntheir own colour, the other shown parts fade to translucent light grey\n(\"these parts are new\", as in a step-by-step manual).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "show_parts": {
+            "default": null,
+            "description": "Show only the parts these name filters match: a filter matches the\npart of that name and the parts whose name continues it after `_`,\n`-`, `.`, `/` or a space (`pawn` matches `pawn_3`, `pawn_1` does not\nmatch `pawn_10`), case-insensitive. The others are hidden for this picture. The camera\nstill frames the whole model, so pictures of one model line up (a step\nbook of an assembly).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },

@@ -11,7 +11,9 @@ so the CLI and the MCP can't drift.
 from __future__ import annotations
 
 import argparse
+import base64
 import os
+import re
 import getpass
 import json
 import subprocess
@@ -52,7 +54,11 @@ STATIC_COMMANDS = {
     ("project", "curate"),
     ("project", "move"),
     ("project", "template"),
+    ("project", "check"),
+    ("project", "template-upgrade"),
     ("artifact", "build"),
+    ("project", "check-views"),
+    ("documents", "build"),
     ("artifact", "upload"),
     ("artifact", "download"),
     ("artifact", "list"),
@@ -62,17 +68,23 @@ STATIC_COMMANDS = {
     ("library", "publish"),
     ("library", "show"),  # hidden alias of view, for one release
     ("libs", "pin"),
+    ("pr", "list"),
+    ("pr", "view"),
+    ("pr", "browse"),
 }
 # Top-level commands that are only hand-written (no registry needed to parse them).
-STATIC_GROUPS = {"commands", "mcp", "api", "browse", "completion", "reference"}
-
-# One-line help for the groups the Hub registry serves (`cadbuildr --help`).
-# A group the Hub adds later falls back to "<group> commands" until it is listed here.
-GROUP_HELP = {
-    "org": "Organizations: create one, manage members, invitations and bots",
-    "team": "Teams inside an organization and the projects they can open",
-    "session": "Hub AI sessions: start one on a project, follow up, stop",
-    "task": "Hub task runs: start a typed task on a project and read its result",
+# `review` is the design review engine (review.py), hand-written: it calls the
+# Hub's write_design_review / post_design_review itself.
+STATIC_GROUPS = {
+    "commands",
+    "mcp",
+    "render",
+    "measure",
+    "api",
+    "browse",
+    "completion",
+    "reference",
+    "review",
 }
 
 # Another installed package can add a top-level command: an entry point in
@@ -114,8 +126,12 @@ examples:
   cadbuildr artifact list -R ada/gear --json filename,sha256
   cadbuildr artifact download bracket.step -o out/
   cadbuildr library search gear
+  cadbuildr pr list                            # this project's pull requests
+  cadbuildr review --pr 12 --post              # design review of PR 12, posted on it
   cadbuildr api /api/v1/commands/get_me -X POST
   cadbuildr mcp                                # the Prototype MCP over stdio, no app needed
+  cadbuildr render parts/bracket.py --view hero   # headless picture -> out/bracket-hero.png
+  cadbuildr measure parts/bracket.py --density 2.7
 
 list/view commands take --json [FIELDS], --jq EXPR and --template TPL.
 `cadbuildr reference` prints every command; `cadbuildr completion -s zsh` a shell completion.
@@ -334,6 +350,7 @@ def cmd_project_publish(args: argparse.Namespace, ctx: Context) -> int:
         )
         return 2
     payload = _publish(args, ctx, repo_url, kind=args.kind, directory=args.dir)
+    args._published = payload
     emit(args, payload, human=lambda: _print_published(payload, ctx))
     return 0
 
@@ -501,6 +518,299 @@ def cmd_project_template(args: argparse.Namespace, ctx: Context) -> int:
     return 0
 
 
+TEMPLATE_FILE = os.path.join(".cadbuildr", "template.yaml")
+_PIN_LINE = re.compile(r"""^(\s*template\s*=\s*)(["'])([^"']*)\2""", re.M)
+
+
+def _read_text(path: str) -> Optional[str]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def _check_template(ctx: Context, folder: str, kind: Optional[str]) -> dict[str, Any]:
+    """The Hub's check of a working copy's template (check_project_template):
+    the same contract and problems the project page shows, before a push."""
+    body: dict[str, Any] = {
+        "template_yaml": _read_text(os.path.join(folder, TEMPLATE_FILE)) or "",
+    }
+    pyproject = _read_text(os.path.join(folder, "pyproject.toml"))
+    if pyproject is not None:
+        body["pyproject_toml"] = pyproject
+    if kind:
+        body["kind"] = kind
+    return (ctx.call("check_project_template", body) or {}).get("template") or {}
+
+
+def cmd_project_check(args: argparse.Namespace, ctx: Context) -> int:
+    template = _check_template(ctx, args.dir, args.kind)
+    problems = list(template.get("problems") or [])
+
+    def human() -> None:
+        print(
+            f"{template.get('title')} ({template.get('id')}@{template.get('version')})"
+        )
+        for problem in problems:
+            print(f"problem: {problem}")
+        if not problems:
+            print(f"{TEMPLATE_FILE} and pyproject.toml check out.")
+
+    emit(args, {"template": template, "ok": not problems}, rows=template, human=human)
+    return 1 if problems else 0
+
+
+def _pyproject_pin(text: str) -> Optional["re.Match[str]"]:
+    """The `template = ...` line of [tool.cadbuildr.project], or None."""
+    table = re.search(r"^\[tool\.cadbuildr\.project\]\s*$", text, re.M)
+    if not table:
+        return None
+    nxt = re.search(r"^\[", text[table.end() :], re.M)
+    stop = table.end() + nxt.start() if nxt else len(text)
+    return _PIN_LINE.search(text, table.end(), stop)
+
+
+def cmd_project_template_upgrade(args: argparse.Namespace, ctx: Context) -> int:
+    path = os.path.join(args.dir, "pyproject.toml")
+    text = _read_text(path)
+    pin = _pyproject_pin(text) if text is not None else None
+    if text is None or pin is None:
+        print(
+            f"{path} names no template ([tool.cadbuildr.project] template = ...): "
+            "the project follows its kind's built-in, which is always current.",
+            file=sys.stderr,
+        )
+        return 2
+    template = _check_template(ctx, args.dir, None)
+    if template.get("selected_by") != "pyproject":
+        print(
+            f"template {pin.group(3)!r} is not a built-in the Hub knows.",
+            file=sys.stderr,
+        )
+        for problem in template.get("problems") or []:
+            print(f"problem: {problem}", file=sys.stderr)
+        return 2
+    wanted = f"{template.get('id')}@{template.get('version')}"
+    current = pin.group(3)
+    changed = current != wanted
+    if changed and not args.dry_run:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text[: pin.start(3)] + wanted + text[pin.end(3) :])
+    result = {
+        "from": current,
+        "to": wanted,
+        "changed": changed,
+        "written": changed and not args.dry_run,
+    }
+
+    def human() -> None:
+        if not changed:
+            print(f"Already pinned to {wanted}.")
+        elif args.dry_run:
+            print(f"Would pin {current} -> {wanted} in {path}.")
+        else:
+            print(
+                f"Pinned {current} -> {wanted} in {path}. Run `cadbuildr project check`, then commit."
+            )
+
+    emit(args, result, rows=result, human=human)
+    return 0
+
+
+# ── pull requests and design review ───────────────────────────────────
+
+
+def _pull_page(project: dict[str, Any], number: Optional[int] = None) -> Optional[str]:
+    if not project.get("hubUrl"):
+        return None
+    base = f"{str(project['hubUrl']).rstrip('/')}/pulls"
+    return f"{base}/{number}" if number else base
+
+
+def cmd_pr_list(args: argparse.Namespace, ctx: Context) -> int:
+    project_id = _project_id(ctx, args)
+    payload = (
+        ctx.call("list_project_pulls", {"id": project_id, "state": args.state}) or {}
+    )
+    pulls = payload.get("pulls") or []
+
+    def human() -> None:
+        if not pulls:
+            print(
+                f"No {args.state if args.state != 'all' else ''} pull requests.".replace(
+                    "  ", " "
+                )
+            )
+        for pull in pulls:
+            state = (
+                "draft"
+                if pull.get("draft") and pull.get("state") == "open"
+                else pull.get("state")
+            )
+            print(
+                f"#{pull.get('number'):<5} {state:<7} {pull.get('title')}  "
+                f"[{pull.get('headRef')} → {pull.get('baseRef')}] {pull.get('author') or ''}"
+            )
+
+    emit(args, payload, rows=pulls, human=human)
+    return 0
+
+
+def cmd_pr_view(args: argparse.Namespace, ctx: Context) -> int:
+    if args.web:
+        project = _full_project(ctx, args)
+        url = _pull_page(project, args.number)
+        if not url:
+            raise artifacts.CliError("this project has no Hub page URL")
+        open_url(url, no_browser=args.no_browser)
+        return 0
+    payload = (
+        ctx.call(
+            "get_project_pull",
+            {"id": _project_id(ctx, args), "number": args.number, "patches": False},
+        )
+        or {}
+    )
+    pull = payload.get("pull") or {}
+    if not pull:
+        raise artifacts.CliError(
+            payload.get("message") or f"no pull request #{args.number}"
+        )
+
+    def human() -> None:
+        print(f"{pull.get('title')} #{pull.get('number')}")
+        print(
+            f"{pull.get('state')} · {pull.get('author')} wants to merge {pull.get('headRef')} into {pull.get('baseRef')}"
+        )
+        if pull.get("body"):
+            print(f"\n{pull['body']}\n")
+        files = payload.get("files") or []
+        print(f"{len(files)} file(s) changed:")
+        for f in files:
+            print(
+                f"  {f.get('status'):<9} {f.get('path')} (+{f.get('additions')} -{f.get('deletions')})"
+            )
+        for review in payload.get("reviews") or []:
+            who = (
+                "CADbuildr design review"
+                if review.get("designReview")
+                else review.get("author")
+            )
+            print(
+                f"review: {who}: {review.get('state')} ({len(review.get('comments') or [])} inline)"
+            )
+        if payload.get("hub_path"):
+            print(f"\nOn the Hub: {ctx.hub_url.rstrip('/')}{payload['hub_path']}")
+
+    emit(args, payload, rows=pull, human=human)
+    return 0
+
+
+def cmd_pr_browse(args: argparse.Namespace, ctx: Context) -> int:
+    project = _full_project(ctx, args)
+    url = _pull_page(project, args.number)
+    if not url:
+        raise artifacts.CliError("this project has no Hub page URL")
+    open_url(url, no_browser=args.no_browser)
+    return 0
+
+
+def cmd_review(args: argparse.Namespace, ctx: Context) -> int:
+    from cadbuildr.cli import review as engine
+
+    if args.post and args.no_llm:
+        raise artifacts.CliError("--post needs the review written: drop --no-llm")
+    if args.post and not args.pr:
+        raise artifacts.CliError(
+            "--post needs --pr: a review is posted on a pull request"
+        )
+    log = (
+        (lambda _m: None) if wants_json(args) else (lambda m: print(m, file=sys.stderr))
+    )
+    repo = engine.repo_root(args.dir)
+    project_id = _project_id(ctx, args)
+    from cadbuildr.cli.mcp import runner
+
+    python = args.python or runner.resolve_python(repo)
+    evidence, images = engine.collect_evidence(
+        call=ctx.call,
+        project_id=project_id,
+        repo=repo,
+        pull=args.pr,
+        base=args.base,
+        head=args.head,
+        python=python,
+        render=not args.no_render,
+        log=log,
+    )
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "evidence.json").write_text(
+            json.dumps(evidence, indent=2), encoding="utf-8"
+        )
+        for name, data in images.items():
+            (out / f"{name}.png").write_bytes(data)
+        log(f"Evidence written to {out}/")
+    if args.no_llm:
+        emit(
+            args,
+            {"evidence": evidence, "images": sorted(images)},
+            rows=None,
+            human=lambda: engine.print_evidence(evidence),
+        )
+        return 0
+
+    log("Writing the review on the Hub…")
+    written = (
+        ctx.call(
+            "write_design_review",
+            {
+                "id": project_id,
+                "evidence": evidence,
+                "images": [
+                    {"name": n, "data": base64.b64encode(d).decode("ascii")}
+                    for n, d in images.items()
+                ],
+                "tier": args.tier,
+                "trigger": "cli",
+            },
+        )
+        or {}
+    )
+    review = written.get("review")
+    if not review:
+        raise artifacts.CliError(
+            written.get("message") or "the Hub did not write a review"
+        )
+    result: dict[str, Any] = {"review": review, "remaining": written.get("remaining")}
+    if args.post:
+        posted = (
+            ctx.call("post_design_review", {"id": project_id, "review": review["id"]})
+            or {}
+        )
+        if not posted.get("url"):
+            raise artifacts.CliError(
+                posted.get("message") or "the review was written but not posted"
+            )
+        result["posted"] = posted
+
+    def human() -> None:
+        engine.print_evidence(evidence)
+        print()
+        engine.print_review(review)
+        if result.get("posted"):
+            print(f"\nPosted: {result['posted']['url']}")
+            if result["posted"].get("hub_url"):
+                print(f"On the Hub: {result['posted']['hub_url']}")
+        if written.get("remaining") is not None:
+            print(f"({written['remaining']} design reviews left this month)")
+
+    emit(args, result, rows=review, human=human)
+    return 0
+
+
 def cmd_browse(args: argparse.Namespace, ctx: Context) -> int:
     project = _full_project(ctx, args)
     if not project.get("hubUrl"):
@@ -581,6 +891,108 @@ def cmd_project_delete(args: argparse.Namespace, ctx: Context) -> int:
     return 0
 
 
+# Text files a project page mounts (same filter as the Hub's project check).
+_VIEW_CHECK_TEXT = re.compile(
+    r"\.(py|pyi|toml|ya?ml|json|csv|tsv|txt|md|cfg|ini|lock|svg|dxf|step|stp|xml|html|scad)$",
+    re.I,
+)
+_VIEW_CHECK_SKIP = re.compile(
+    r"(^|/)(\.git|\.venv|\.cadbuildr_code|node_modules|__pycache__)/"
+)
+
+
+def _view_check_files(directory: str) -> dict[str, str]:
+    """The working tree's text files (tracked + untracked, not ignored): what a push would carry."""
+    try:
+        listed = subprocess.run(
+            [
+                "git",
+                "-C",
+                directory,
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        raise artifacts.CliError(f"{os.path.abspath(directory)} is not a git repo")
+    files: dict[str, str] = {}
+    total = 0
+    for path in listed:
+        if not _VIEW_CHECK_TEXT.search(path) or _VIEW_CHECK_SKIP.search(path):
+            continue
+        full = os.path.join(directory, path)
+        try:
+            if os.path.getsize(full) > 2_000_000:
+                continue
+            with open(full, encoding="utf-8", errors="replace") as fh:
+                files[path] = fh.read()
+        except OSError:
+            continue
+        total += len(files[path])
+        if total > 8_000_000:
+            raise artifacts.CliError(
+                "the project's text files are over 8 MB: too large to check"
+            )
+    return files
+
+
+def cmd_project_check_views(args: argparse.Namespace, ctx: Context) -> int:
+    """Build every 3D view the project's Hub page shows; exit 1 when one fails.
+
+    Default: the pushed default branch, recorded on the Hub as `view:<id>`
+    checks. `--local`: this folder's working tree, before you push (nothing
+    recorded)."""
+    project = artifacts.resolve_project(ctx.call, args.project or args.target, args.dir)
+    body: dict[str, Any] = {"id": project["id"]}
+    if args.only:
+        body["only"] = args.only
+    if args.local:
+        body["files"] = _view_check_files(args.dir)
+    status, payload = hub.invoke(
+        hub_url=ctx.hub_url,
+        token=ctx.token,
+        name="check_project_views",
+        body=body,
+        session=ctx.session,
+        timeout=330,
+    )
+    # A failing view is an answer, not an error: the Hub replies HTTP 400
+    # with the report (`ok: false`), which is what this command prints.
+    if not isinstance(payload, dict) or "views" not in payload:
+        raise hub.HubError(status, payload)
+    views = payload.get("views") or []
+
+    def human() -> None:
+        for problem in payload.get("problems") or []:
+            print(f"! {problem}")
+        for v in views:
+            mark = "✓" if v.get("ok") else "✗"
+            extra = "" if v.get("ok") else f"  [{v.get('stage')}] {v.get('error')}"
+            print(f"{mark} {str(v.get('id')):<24} {str(v.get('file')):<32}{extra}")
+        ok_count = sum(1 for v in views if v.get("ok"))
+        where = (
+            f" at {str(payload.get('commit'))[:7]}"
+            if payload.get("commit")
+            else " (working tree)"
+        )
+        print(f"{ok_count}/{len(views)} views build{where}")
+        if payload.get("recorded"):
+            print(
+                f"Recorded {payload['recorded']} check(s): `cadbuildr project view-checks`"
+            )
+        for v in views:
+            if not v.get("ok") and v.get("log"):
+                print(f"\n--- {v.get('id')} ({v.get('file')}) ---\n{v.get('log')}")
+
+    emit(args, payload, rows=views, human=human)
+    return 0 if payload.get("ok") else 1
+
+
 def cmd_project_move(args: argparse.Namespace, ctx: Context) -> int:
     """Move a project's code home on the same Hub row (the `move_project`
     command), by OWNER/NAME like the other project verbs: Forgejo -> GitHub,
@@ -636,7 +1048,50 @@ def cmd_project_move(args: argparse.Namespace, ctx: Context) -> int:
     return 0
 
 
+def _promote_visuals(args: argparse.Namespace, ctx: Context) -> int:
+    """`project curate --promote-visuals`: walk every public project."""
+    results: list[Any] = []
+    cursor: Optional[str] = None
+    while True:
+        status, payload = hub.promote_visuals(
+            hub_url=ctx.hub_url,
+            token=ctx.token,
+            cursor=cursor,
+            force=args.force_visuals,
+            session=ctx.session,
+        )
+        if status >= 400:
+            if isinstance(payload, dict) and payload.get("error") == "not_admin":
+                payload = {
+                    **payload,
+                    "message": "only Hub admins can promote card visuals",
+                }
+            raise hub.HubError(status, payload)
+        results.extend((payload or {}).get("results") or [])
+        cursor = (payload or {}).get("next_cursor")
+        if not cursor:
+            break
+
+    def human() -> None:
+        counts: dict[str, int] = {}
+        for result in results:
+            counts[result.get("status", "?")] = (
+                counts.get(result.get("status", "?"), 0) + 1
+            )
+            if result.get("status") == "failed":
+                print(f"failed  {result.get('name')}: {result.get('reason')}")
+        print(
+            ", ".join(f"{n} {k}" for k, n in sorted(counts.items()))
+            or "No public projects."
+        )
+
+    emit(args, {"results": results}, rows=results, human=human)
+    return 0
+
+
 def cmd_project_curate(args: argparse.Namespace, ctx: Context) -> int:
+    if getattr(args, "promote_visuals", False):
+        return _promote_visuals(args, ctx)
     repo_url = args.repo_url or hub.git_remote_url(args.dir)
     if not repo_url:
         print(
@@ -704,6 +1159,7 @@ def cmd_artifact_build(args: argparse.Namespace, ctx: Context) -> int:
         commit=args.commit,
         step=not args.no_step,
         kernel=args.kernel,
+        timeout=args.timeout,
     )
     if wants_json(args):
         output.print_json(manifest)
@@ -711,6 +1167,42 @@ def cmd_artifact_build(args: argparse.Namespace, ctx: Context) -> int:
         print(
             f"Wrote {len(manifest['entries'])} entries and manifest.json to {args.output}"
         )
+    return 0
+
+
+# ── documents ──────────────────────────────────────────────────────────
+
+
+def cmd_documents_build(args: argparse.Namespace, ctx: Context) -> int:
+    from cadbuildr.cli.documents import build as documents
+
+    manifest = documents.run(
+        args.dir,
+        args.output,
+        call=ctx.call,
+        only=args.only,
+        python=args.python,
+        renderer_dir=args.renderer_dir,
+        project=args.project,
+        template_json=args.template_json,
+    )
+    out = Path(manifest["out"])
+    if args.upload:
+        project = artifacts.resolve_project(ctx.call, args.project, args.dir)
+        manifest["uploaded"] = documents.upload(
+            ctx.call, project["id"], out, manifest, session=ctx.session
+        )
+    if wants_json(args):
+        output.print_json(manifest)
+    else:
+        for doc in manifest["documents"]:
+            print(f"{doc['title']}: {out / doc['file']} ({doc['pages']} pages)")
+        for problem in manifest.get("problems") or []:
+            print(f"warning: {problem}", file=sys.stderr)
+        if args.upload:
+            print(
+                f"Stored on the Hub, pinned to {manifest['commit'][:12]} ({manifest['revision']})"
+            )
     return 0
 
 
@@ -889,7 +1381,6 @@ def cmd_library_view(args: argparse.Namespace, ctx: Context) -> int:
     def human() -> None:
         for lib in matches:
             keys = (
-                "pypi_name",
                 "description",
                 "import_root",
                 "version_spec",
@@ -899,10 +1390,12 @@ def cmd_library_view(args: argparse.Namespace, ctx: Context) -> int:
                 "repo",
                 "pypi",
             )
-            shown = {k: lib.get(k) for k in keys}
-            shown["install"] = (
-                lib["install"]
-                or "not on PyPI: pin a git tag (see the CADbuildr library stages guide)"
+            # pypi_name is the distribution name; only `pypi` means released.
+            dist = lib.get("pypi_name")
+            shown = {"distribution": dist, **{k: lib.get(k) for k in keys}}
+            shown["install"] = lib["install"] or (
+                f"not on PyPI: pin a release tag, {dist} @ git+"
+                f"{lib.get('repo') or '<repo-url>'}@<tag>"
             )
             output.render({k: v for k, v in shown.items() if v not in (None, "")})
             if lib.get("example_snippet"):
@@ -915,7 +1408,52 @@ def cmd_library_view(args: argparse.Namespace, ctx: Context) -> int:
 
 def cmd_library_publish(args: argparse.Namespace, ctx: Context) -> int:
     args.kind = "library"
-    return cmd_project_publish(args, ctx)
+    code = cmd_project_publish(args, ctx)
+    if code == 0 and not getattr(args, "no_release", False):
+        _release_published_library(args, ctx)
+    return code
+
+
+def _release_published_library(args: argparse.Namespace, ctx: Context) -> None:
+    """Build the pushed head's wheel on the Hub index under the library's own
+    version, so projects depend on it by version range. A failure
+    only warns: the library row is published either way."""
+    machine = any(getattr(args, k, None) for k in ("json", "jq", "template"))
+    out = sys.stderr if machine else sys.stdout
+    payload = getattr(args, "_published", None) or {}
+    project = payload.get("project") or {}
+    owner = ((project.get("hub") or {}).get("owner") or {}).get("handle")
+    name = project.get("name")
+    ref = hub.release_ref(args.dir)
+    ref = ref or getattr(args, "default_branch", None) or "main"
+    if not owner or not name:
+        print(
+            "Not releasing: the Hub did not return the library's owner and name.",
+            file=sys.stderr,
+        )
+        return
+    try:
+        status, body = hub.release_library(
+            hub_url=ctx.hub_url,
+            token=ctx.token,
+            owner=owner,
+            name=name,
+            ref=ref,
+            session=ctx.session,
+        )
+    except requests.RequestException as err:
+        print(f"Not released on the Hub index: {err}", file=sys.stderr)
+        return
+    if status >= 400:
+        detail = body.get("detail") if isinstance(body, dict) else body
+        print(f"Not released on the Hub index ({status}): {detail}", file=sys.stderr)
+        return
+    print(
+        f"Releasing {name} at {ref[:12]} on the Hub index under its [project].version "
+        f"(run {body.get('run_id', '?')}). Projects can depend on it by version range "
+        "once the wheel is built (about a minute).",
+        file=out,
+    )
 
 
 def cmd_libs_pin(args: argparse.Namespace, ctx: Context) -> int:
@@ -1039,9 +1577,17 @@ def _json_value(value: str) -> Any:
         raise argparse.ArgumentTypeError(f"not JSON: {value}") from exc
 
 
+# A tool that takes this targets one project: its command also takes -R/--dir
+# and defaults to this folder's project, like the hand-written ones.
+PROJECT_ARG = "repository_id"
+
+
 def _add_schema_args(parser: argparse.ArgumentParser, schema: dict[str, Any]) -> None:
     props: dict[str, Any] = schema.get("properties") or {}
     required = set(schema.get("required") or [])
+    if PROJECT_ARG in props:
+        _target_args(parser)
+        required.discard(PROJECT_ARG)
     for name, prop in props.items():
         flag = "--" + name.replace("_", "-")
         kind = prop.get("type")
@@ -1077,6 +1623,9 @@ def cmd_registry(args: argparse.Namespace, ctx: Context) -> int:
     for key, value in vars(args).items():
         if key.startswith("arg__") and value is not None:
             body[key[len("arg__") :]] = value
+    if hasattr(args, "project") and PROJECT_ARG not in body:
+        project = artifacts.resolve_project(ctx.call, args.project, args.dir)
+        body[PROJECT_ARG] = project["id"]
     payload = ctx.call(args.command_name, body)
     rows = None
     if isinstance(payload, dict):
@@ -1102,7 +1651,8 @@ def add_registry_commands(
         ):
             continue
         if group not in groups:
-            help_text = GROUP_HELP.get(group, f"{group} commands")
+            # The Hub serves each group's help with its commands (cliPaths.ts).
+            help_text = command.get("groupDescription") or f"{group} commands"
             groups[group] = sub.add_parser(
                 group, help=help_text, description=help_text
             ).add_subparsers(dest="verb", required=True, metavar="<command>")
@@ -1355,6 +1905,38 @@ def build_parser(
         help="Print only the template's guidance for agents.",
     )
     template.set_defaults(func=cmd_project_template)
+    check = p.add_parser(
+        "check",
+        help="Check .cadbuildr/template.yaml (and the template pyproject.toml names) before you push.",
+        description=(
+            "Send the working copy's .cadbuildr/template.yaml and pyproject.toml to the Hub's "
+            "check_project_template and print the problems the project page would show. "
+            "Exits 1 when there are any."
+        ),
+        parents=[fmt],
+    )
+    check.add_argument("--dir", default=".", help="Project folder. Default: .")
+    check.add_argument(
+        "--kind",
+        choices=["project", "library", "template"],
+        help="Project kind (default project).",
+    )
+    check.set_defaults(func=cmd_project_check)
+    upgrade = p.add_parser(
+        "template-upgrade",
+        help="Pin the project's template to the built-in's current version.",
+        description=(
+            'Rewrite `[tool.cadbuildr.project] template = "<id>@<n>"` in pyproject.toml '
+            "to the version the Hub ships now. A project that names no template follows "
+            "its kind's built-in and needs no upgrade."
+        ),
+        parents=[fmt],
+    )
+    upgrade.add_argument("--dir", default=".", help="Project folder. Default: .")
+    upgrade.add_argument(
+        "--dry-run", action="store_true", help="Print the change, write nothing."
+    )
+    upgrade.set_defaults(func=cmd_project_template_upgrade)
     create = p.add_parser(
         "create",
         help="Create the Hub project of an existing git repo (gh repo create --source).",
@@ -1409,6 +1991,32 @@ def build_parser(
         "--yes", action="store_true", help="Delete without typing the name to confirm."
     )
     delete.set_defaults(func=cmd_project_delete)
+    check_views = p.add_parser(
+        "check-views",
+        help="Build every 3D view of the project's Hub page; exit 1 when one fails.",
+        description=(
+            "Build every 3D view the project's Hub page shows (template models: "
+            "and views/*.py) in the page's own runtime. Default: the "
+            "pushed default branch, recorded on the Hub as the checks view:<id> "
+            "(the page then says 'build failed at <sha>'). --local: this folder's "
+            "working tree, before you push; nothing is recorded. Exits 1 when a "
+            "view fails."
+        ),
+        parents=[fmt],
+    )
+    _target_args(check_views, positional=True)
+    check_views.add_argument(
+        "--local",
+        action="store_true",
+        help="Check the working tree of --dir, not the pushed branch.",
+    )
+    check_views.add_argument(
+        "--only",
+        action="append",
+        metavar="VIEW",
+        help="Only this view id (repeatable).",
+    )
+    check_views.set_defaults(func=cmd_project_check_views)
     move = p.add_parser(
         "move",
         help="Move a project's code between Forgejo and GitHub, on the same Hub project.",
@@ -1491,7 +2099,80 @@ def build_parser(
         metavar="TEXT",
         help='Prompt the Prototype prefills from the card; "" clears it.',
     )
+    cur.add_argument(
+        "--promote-visuals",
+        action="store_true",
+        help=(
+            "Copy every public project's card image into the Hub's artifact "
+            "store (newest screenshot, else the committed preview). Ignores --dir."
+        ),
+    )
+    cur.add_argument(
+        "--force-visuals",
+        action="store_true",
+        help="With --promote-visuals: redo projects already promoted.",
+    )
     cur.set_defaults(func=cmd_project_curate)
+
+    # documents: the PDFs the project's template declares
+    docs = _group(
+        sub,
+        groups,
+        "documents",
+        "Manufacturing drawings and assembly instructions, as PDFs",
+    )
+    dbld = docs.add_parser(
+        "build",
+        help="Build the drawings and assembly instructions the project's template declares.",
+        description="Read the `documents:` block of .cadbuildr/template.yaml (resolved by the Hub's "
+        "template rules), run each model in the headless Prototype viewer and print ISO drawing "
+        "sheets (hidden-line views, title block, revision) and an assembly step book to PDF, with "
+        "one picture per page. With --upload the PDFs are stored on the project, pinned to the "
+        "commit they were built from: commit first. Set the viewer up once with "
+        "`cadbuildr mcp --install-browser`.",
+        parents=[plain],
+    )
+    dbld.add_argument(
+        "--dir", "-C", default=".", metavar="DIR", help="The project folder. Default: ."
+    )
+    dbld.add_argument(
+        "--output",
+        "-o",
+        default="out/documents",
+        metavar="DIR",
+        help="Folder to write to. Default: out/documents (keep it out of git).",
+    )
+    dbld.add_argument(
+        "--only",
+        choices=["drawings", "assembly_instructions"],
+        help="Build one document. Default: every one the template declares.",
+    )
+    dbld.add_argument(
+        "--upload",
+        action="store_true",
+        help="Store the PDFs and page pictures on the project, pinned to HEAD.",
+    )
+    dbld.add_argument(
+        "-R",
+        "--project",
+        metavar="OWNER/NAME",
+        help="The project. Default: this folder's git remote.",
+    )
+    dbld.add_argument(
+        "--python",
+        help="Interpreter with the project's dependencies, when the folder has no .venv.",
+    )
+    dbld.add_argument(
+        "--renderer-dir",
+        help="A headless viewer build to use instead of the installed one.",
+    )
+    dbld.add_argument(
+        "--template-json",
+        metavar="FILE",
+        help="A resolved template (get_project_template / check_project_template output) "
+        "instead of asking the Hub; for offline builds.",
+    )
+    dbld.set_defaults(func=cmd_documents_build)
 
     # artifact (gh release upload|download|view)
     art = _group(
@@ -1553,6 +2234,13 @@ def build_parser(
         choices=["ironstream", "replicad"],
         help="The CAD kernel that meshes. Default: the viewer's own (ironstream). "
         "replicad is kernel-api's kernel, so its mesh cache keys equal kernel-api's.",
+    )
+    bld.add_argument(
+        "--timeout",
+        type=float,
+        metavar="SECONDS",
+        help="How long the viewer may take on one step of an entry (meshing, export). "
+        "Default: 150. Raise it for big models.",
     )
     bld.set_defaults(func=cmd_artifact_build)
     up = art.add_parser(
@@ -1653,6 +2341,15 @@ def build_parser(
         parents=[plain],
     )
     _publish_args(lpub, kind=False)
+    lpub.add_argument(
+        "--no-release",
+        action="store_true",
+        help=(
+            "Don't build the pushed head's wheel on the Hub index. By default a "
+            "publish releases it under its [project].version, so projects can "
+            "depend on the library by version range."
+        ),
+    )
     lpub.set_defaults(func=cmd_library_publish)
 
     # libs: this project's library dependencies (local, no Hub call)
@@ -1668,6 +2365,97 @@ def build_parser(
         "--dry-run", action="store_true", help="Print the pins, write nothing."
     )
     pin.set_defaults(func=cmd_libs_pin)
+
+    # pull requests (gh pr)
+    pr = _group(
+        sub,
+        groups,
+        "pr",
+        "Pull requests of a project (like gh pr), on GitHub or CADbuildr git",
+    )
+    prl = pr.add_parser("list", help="List the project's pull requests.", parents=[fmt])
+    _target_args(prl)
+    prl.add_argument("-s", "--state", choices=["open", "closed", "all"], default="open")
+    prl.set_defaults(func=cmd_pr_list)
+    prv = pr.add_parser(
+        "view",
+        help="Show a pull request: files, reviews (--web opens its Hub page).",
+        parents=[fmt],
+    )
+    prv.add_argument("number", type=int)
+    _target_args(prv)
+    prv.add_argument(
+        "-w", "--web", action="store_true", help="Open the pull request's Hub page."
+    )
+    prv.add_argument(
+        "-n",
+        "--no-browser",
+        action="store_true",
+        help="With --web: print the URL instead.",
+    )
+    prv.set_defaults(func=cmd_pr_view)
+    prb = pr.add_parser(
+        "browse", help="Open the pull requests page, or one pull request, on the Hub."
+    )
+    prb.add_argument("number", type=int, nargs="?")
+    _target_args(prb)
+    prb.add_argument(
+        "-n", "--no-browser", action="store_true", help="Print the URL instead."
+    )
+    prb.set_defaults(func=cmd_pr_browse)
+
+    # design review
+    rev = sub.add_parser(
+        "review",
+        help="Mechanical design review of a pull request or a local change (Pro).",
+        description=(
+            "Builds the template's 3D views and the changed Python files at base and head with the headless renderer, "
+            "diffs and lints the template's tables, then has the Hub write a design review (a Hub model with the "
+            "project's skills as rubric). --post puts it on the pull request with inline comments and screenshots. "
+            "Without --pr it reviews this folder's HEAD against --base (default origin's default branch)."
+        ),
+        parents=[fmt],
+    )
+    rev.add_argument(
+        "--pr", type=int, help="Pull request number on the project's git host."
+    )
+    rev.add_argument(
+        "--base",
+        help="Without --pr: the revision to compare with. Default: origin's default branch.",
+    )
+    rev.add_argument(
+        "--head", help="Without --pr: the revision to review. Default: HEAD."
+    )
+    rev.add_argument(
+        "--post",
+        action="store_true",
+        help="Post the review on the pull request (needs --pr).",
+    )
+    rev.add_argument(
+        "--no-llm",
+        action="store_true",
+        help="Only collect and print the evidence; no Hub review.",
+    )
+    rev.add_argument(
+        "--no-render", action="store_true", help="Skip building the 3D models."
+    )
+    rev.add_argument(
+        "--tier",
+        choices=["small", "medium", "large"],
+        default="medium",
+        help="Model size. Default medium.",
+    )
+    rev.add_argument(
+        "--python",
+        help="Python that runs the models (default: the repo's .venv, then python3).",
+    )
+    rev.add_argument(
+        "--out",
+        metavar="DIR",
+        help="Also write evidence.json and the screenshots here.",
+    )
+    _target_args(rev)
+    rev.set_defaults(func=cmd_review)
 
     # top-level
     browse = sub.add_parser("browse", help="Open the project's Hub page (gh browse).")
@@ -1730,6 +2518,10 @@ def build_parser(
         "(`claude mcp add cadbuildr -- cadbuildr mcp`); --connect attaches to the app.",
         add_help=False,
     )
+    from cadbuildr.cli.mcp.verbs import VERBS
+
+    for verb, summary in VERBS.items():
+        sub.add_parser(verb, help=summary, add_help=False)
 
     add_registry_commands(groups, sub, commands or [], fmt)
     for name, entry in sorted(plugin_commands().items()):
@@ -1763,6 +2555,10 @@ def main(argv: Optional[Sequence[str]] = None, *, session: Any = requests) -> in
         from cadbuildr.cli import mcp
 
         return mcp.main(argv[1:])
+    if argv and argv[0] in ("render", "measure"):
+        from cadbuildr.cli.mcp import verbs
+
+        return verbs.main(argv[0], argv[1:])
     if argv[:2] == ["help", "reference"]:
         argv = ["reference"]
     elif argv and argv[0] == "help":

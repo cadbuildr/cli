@@ -347,6 +347,17 @@ def test_a_kernel_or_viewer_error_fails_the_build(
     assert not (project / "site" / "cadbuildr" / "manifest.json").exists()
 
 
+def test_a_viewer_timeout_names_the_entry(project: Path) -> None:
+    class SlowViewer(FakeViewer):
+        async def call(self, method: str, payload: Any = None) -> Any:
+            if method == "exportModel":
+                raise asyncio.TimeoutError
+            return await super().call(method, payload)
+
+    with pytest.raises(artifact_build.BuildError, match=r"main\.py: .*--timeout"):
+        _build(project, SlowViewer([{"name": "a", **CUBE}]), ["main.py"])
+
+
 def test_a_failed_run_or_missing_show_fails(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -415,3 +426,37 @@ def test_command_needs_no_hub(
         and seen["kernel"] == "replicad"
     )
     assert json.loads(capsys.readouterr().out)["version"] == 1
+
+
+def test_the_story_is_checked_by_the_viewer(project: Path) -> None:
+    (project / "cadbuildr").mkdir()
+    (project / "cadbuildr" / "story.yaml").write_text("entry: hero\nbeats: []\n")
+    viewer = FakeViewer(
+        [{"name": "Brick", **CUBE}],
+        checkStory=['entry "hero" names no manifest entry (built: main).'],
+    )
+    with pytest.raises(artifact_build.BuildError, match='story.yaml: entry "hero"'):
+        _build(project, viewer, ["main.py"], step=False)
+    asked = next(p for m, p in viewer.calls if m == "checkStory")
+    assert asked["default"] == "main" and asked["entries"] == {
+        "main": [{"id": "0", "name": "Brick", "path": "Brick__0"}]
+    }
+    assert not (project / "site" / "cadbuildr" / "manifest.json").exists()
+
+    viewer = FakeViewer([{"name": "Brick", **CUBE}], checkStory=[])
+    assert _build(project, viewer, ["main.py"], step=False)["default"] == "main"
+
+
+def test_a_default_that_names_no_entry_fails(tmp_path: Path) -> None:
+    lines: list[str] = []
+    check = lambda manifest: asyncio.run(  # noqa: E731
+        artifact_build.manifest_problems(
+            manifest, tmp_path, tmp_path, FakeViewer([]), lines.append
+        )
+    )
+    assert check({"default": "hero", "entries": [{"id": "fort"}]}) == [
+        "manifest default 'hero' names no entry (fort)"
+    ]
+    assert check({"entries": [{"id": "fort"}]}) == [] and lines == [
+        "manifest has no default entry: the first entry plays"
+    ]

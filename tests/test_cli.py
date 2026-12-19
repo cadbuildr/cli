@@ -75,6 +75,20 @@ REGISTRY = [
             "required": ["prompt"],
         },
     },
+    {
+        "name": "transfer_project",
+        "group": "project",
+        "verb": "transfer",
+        "description": "Transfer a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repository_id": {"type": "string"},
+                "new_owner": {"type": "string"},
+            },
+            "required": ["repository_id", "new_owner"],
+        },
+    },
     # The registry never shadows hand-written commands.
     {
         "name": "publish_project",
@@ -217,6 +231,21 @@ def test_library_metadata_reads_the_pyproject(tmp_path) -> None:
     }
 
 
+def test_library_metadata_reads_the_import_root_from_the_entry_point(tmp_path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        """[project]
+name = "cadbuildr-vendor-feetech"
+
+[project.entry-points."cadbuildr.libraries"]
+feetech = "cadbuildr_vendor_feetech"
+"""
+    )
+    assert hub.library_metadata(str(tmp_path)) == {
+        "distribution": "cadbuildr-vendor-feetech",
+        "import_root": "cadbuildr_vendor_feetech",
+    }
+
+
 def test_library_metadata_without_pyproject_is_none(tmp_path) -> None:
     assert hub.library_metadata(str(tmp_path)) is None
 
@@ -268,6 +297,27 @@ def test_generated_numbers_and_raw_args(registry, monkeypatch) -> None:
     assert cli.main(["session", "list", "--limit", "5", "--args", '{"x": 1}']) == 0
     assert registry[0]["name"] == "list_sessions"
     assert registry[0]["body"] == {"x": 1, "limit": 5}
+
+
+def test_project_scoped_command_defaults_to_the_folder(
+    registry, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    repo = _git_repo(tmp_path / "repo", "git@github.com:ada/gear.git")
+    registry.replies["resolve_project"] = {"project": {"id": "c" + "x" * 24}}
+    argv = ["project", "transfer", "--new-owner", "acme", "--dir", str(repo)]
+    assert cli.main(argv) == 0
+    assert [c["name"] for c in registry] == ["resolve_project", "transfer_project"]
+    assert registry[0]["body"] == {"repo_url": "https://github.com/ada/gear.git"}
+    assert registry[1]["body"] == {"new_owner": "acme", "repository_id": "c" + "x" * 24}
+
+
+def test_project_scoped_command_takes_an_explicit_id(registry, monkeypatch) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    pid = "c" + "y" * 24
+    assert cli.main(["project", "transfer", "--new-owner", "acme", "-R", pid]) == 0
+    assert [c["name"] for c in registry] == ["transfer_project"]
+    assert registry[0]["body"]["repository_id"] == pid
 
 
 def test_required_schema_args_are_enforced(registry, monkeypatch) -> None:
@@ -673,7 +723,7 @@ def test_library_show_prints_the_install_line(registry, monkeypatch, capsys) -> 
     assert cli.main(["library", "show", "cadbuildr-stdlib"]) == 0
     assert "cadbuildr-stdlib>=0.6" in capsys.readouterr().out
     assert cli.main(["library", "show", "jewelry"]) == 0
-    assert "not on PyPI" in capsys.readouterr().out
+    assert "cadbuildr-jewelry @ git+<repo-url>@<tag>" in capsys.readouterr().out
 
 
 def test_library_list_on_an_older_hub(registry, monkeypatch, capsys) -> None:
@@ -736,6 +786,40 @@ def test_project_curate_sends_only_the_given_fields(
         "suggested_prompt": "",
     }
     assert "featured: True" in capsys.readouterr().out
+
+
+def test_project_curate_promote_visuals_walks_every_page(
+    registry, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    pages = [
+        _Resp(
+            200,
+            {"results": [{"name": "a", "status": "promoted"}], "next_cursor": "id1"},
+        ),
+        _Resp(
+            200,
+            {
+                "results": [{"name": "b", "status": "failed", "reason": "no_promoter"}],
+                "next_cursor": None,
+            },
+        ),
+    ]
+    session = _Session(pages[0])
+    session.post = lambda url, **kw: (
+        session.calls.append({"url": url, **kw}),
+        pages[len(session.calls) - 1],
+    )[1]
+    code = cli.main(["project", "curate", "--promote-visuals"], session=session)
+    assert code == 0, capsys.readouterr().err
+    assert [c["url"] for c in session.calls] == [
+        "https://hub.example/api/v1/projects/visuals"
+    ] * 2
+    assert session.calls[0]["json"] == {"limit": 10, "force": False}
+    assert session.calls[1]["json"] == {"limit": 10, "force": False, "cursor": "id1"}
+    out = capsys.readouterr().out
+    assert "failed  b: no_promoter" in out
+    assert "1 failed, 1 promoted" in out
 
 
 def test_project_curate_no_featured_and_errors(registry, monkeypatch, capsys) -> None:
@@ -1095,6 +1179,44 @@ def test_tool_ok_false_is_an_error(env) -> None:
     assert err.value.status == 404
 
 
+def test_sso_required_names_the_authorize_link(env) -> None:
+    """Org SSO: the CLI says where to sign in and authorize the key."""
+
+    class _Sso:
+        def post(self, url, **kw):
+            return _Resp(
+                200,
+                {
+                    "ok": False,
+                    "error": "sso_required",
+                    "org": "acme",
+                    "url": "/orgs/acme/sso",
+                },
+            )
+
+    with pytest.raises(hub.HubError) as err:
+        hub.call(
+            "https://h",
+            "cbmcp_kid42_secret",
+            "get_project",
+            {"id": "x"},
+            session=_Sso(),
+        )
+    assert err.value.status == 403
+    assert "https://h/orgs/acme/sso?authorize=key:kid42" in str(err.value)
+    assert "single sign-on" in str(err.value)
+
+
+def test_sso_required_without_a_key_links_the_org_page() -> None:
+    msg = hub.error_message(
+        403,
+        {"error": "sso_required", "org": "acme"},
+        hub_url="https://h",
+        token="eyJ.firebase",
+    )
+    assert "https://h/orgs/acme/sso " in msg and "authorize=" not in msg
+
+
 def test_api_on_a_cookie_only_route_says_so(env, monkeypatch, capsys) -> None:
     monkeypatch.setenv("CADBUILDR_TOKEN", "t")
 
@@ -1173,3 +1295,195 @@ def test_delete_typed_name_must_match(registry, monkeypatch) -> None:
     code = cli.main(["project", "delete", "cmxhgt3aj004pvvhue87dllg7"])
     assert code == 1
     assert not any(c["name"] == "delete_project" for c in registry)
+
+
+def test_library_publish_releases_the_pushed_head(
+    registry, tmp_path, monkeypatch, capsys
+) -> None:
+    """Publishing a library builds its index wheel under its own
+    [project].version, so projects depend on it by version range."""
+    (tmp_path / "lib").mkdir()
+    repo = _library_repo(tmp_path / "lib")
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    monkeypatch.setattr(
+        hub,
+        "publish",
+        lambda **kw: (
+            200,
+            {
+                "created": True,
+                "project": {"name": "gripper", "hub": {"owner": {"handle": "acme"}}},
+            },
+        ),
+    )
+    monkeypatch.setattr(hub, "release_ref", lambda directory: "0123456789abcdef0123")
+    released = {}
+
+    def fake_release(**kw):
+        released.update(kw)
+        return 202, {"status": "building", "run_id": "run-1", "version": "project"}
+
+    monkeypatch.setattr(hub, "release_library", fake_release)
+    argv = [
+        "library",
+        "publish",
+        "--dir",
+        str(repo),
+        "--repo-url",
+        "https://github.com/acme/gripper",
+    ]
+    assert cli.main(argv) == 0
+    assert released["owner"] == "acme" and released["name"] == "gripper"
+    assert released["ref"] == "0123456789abcdef0123"
+    assert "Releasing gripper at 0123456789ab" in capsys.readouterr().out
+
+    released.clear()
+    assert cli.main([*argv, "--no-release"]) == 0
+    assert released == {}
+
+
+def test_release_library_posts_a_release_build() -> None:
+    session = _Session(_Resp(202, {"status": "building", "run_id": "r"}))
+    status, _ = hub.release_library(
+        hub_url="https://hub.example/",
+        token="t",
+        owner="acme",
+        name="gripper",
+        ref="abc1234",
+        session=session,
+    )
+    assert status == 202
+    call = session.calls[0]
+    assert call["url"] == "https://hub.example/pypi/acme/gripper/builds"
+    assert call["json"] == {"ref": "abc1234", "release": True}
+
+
+def test_release_ref_is_the_pushed_head_only(tmp_path) -> None:
+    repo = _git_repo(tmp_path / "r")
+    env = ["-c", "user.email=a@b", "-c", "user.name=a"]
+    subprocess.run(
+        ["git", "-C", str(repo), *env, "commit", "-q", "--allow-empty", "-m", "x"],
+        check=True,
+    )
+    assert hub.release_ref(str(repo)) is None  # not pushed
+    sha = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", sha],
+        check=True,
+    )
+    assert hub.release_ref(str(repo)) == sha
+
+
+# ── project check-views ─────────────────────────────────────────────────
+
+
+def test_check_views_prints_the_failing_report_and_exits_1(
+    registry, monkeypatch, capsys
+) -> None:
+    """A failing view comes back as HTTP 400 with the report: print it, exit 1."""
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    pid = "c" + "y" * 24
+    registry.replies["check_project_views"] = (
+        400,
+        {
+            "ok": False,
+            "commit": "d7c65142104945a3599a3020ce09a0a9a55f7dbf",
+            "recorded": 2,
+            "problems": [],
+            "views": [
+                {"id": "office-sign", "file": "views/office_sign.py", "ok": True},
+                {
+                    "id": "spacer",
+                    "file": "views/spacer.py",
+                    "ok": False,
+                    "stage": "python",
+                    "error": "ImportError: cannot import name 'SPACER_DEFAULTS'",
+                    "log": "Traceback (most recent call last):\n  ImportError",
+                },
+            ],
+        },
+    )
+    assert cli.main(["project", "check-views", pid]) == 1
+    out = capsys.readouterr().out
+    assert "✗ spacer" in out and "✓ office-sign" in out
+    assert "1/2 views build at d7c6514" in out
+    assert "--- spacer (views/spacer.py) ---" in out
+
+
+def test_check_views_without_a_report_is_an_error(registry, monkeypatch) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    registry.replies["check_project_views"] = (403, {"error": "forbidden"})
+    assert cli.main(["project", "check-views", "c" + "y" * 24]) != 0
+
+
+def test_project_check_sends_working_copy_and_fails_on_problems(
+    registry, monkeypatch, tmp_path, capsys
+) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    (tmp_path / ".cadbuildr").mkdir()
+    (tmp_path / ".cadbuildr" / "template.yaml").write_text("tables: {}\n")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.cadbuildr.project]\ntemplate = "vendor-library"\n'
+    )
+    registry.replies["check_project_template"] = {
+        "template": {
+            "id": "vendor-library",
+            "version": 2,
+            "title": "Vendor library",
+            "problems": ["bad column"],
+        }
+    }
+    assert cli.main(["project", "check", "--dir", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "Vendor library (vendor-library@2)" in out
+    assert "problem: bad column" in out
+    assert registry[-1]["body"] == {
+        "template_yaml": "tables: {}\n",
+        "pyproject_toml": '[tool.cadbuildr.project]\ntemplate = "vendor-library"\n',
+    }
+    registry.replies["check_project_template"] = {
+        "template": {"id": "default", "version": 1, "problems": []}
+    }
+    assert cli.main(["project", "check", "--dir", str(tmp_path / "empty")]) == 0
+    assert registry[-1]["body"] == {"template_yaml": ""}
+
+
+def test_project_template_upgrade_rewrites_the_pin(
+    registry, monkeypatch, tmp_path, capsys
+) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "x"\ntemplate = "nope"\n\n[tool.cadbuildr.project]\ntemplate = "vendor-library@1"\n'
+    )
+    registry.replies["check_project_template"] = {
+        "template": {
+            "id": "vendor-library",
+            "version": 3,
+            "selected_by": "pyproject",
+            "problems": [],
+        }
+    }
+    assert (
+        cli.main(["project", "template-upgrade", "--dir", str(tmp_path), "--dry-run"])
+        == 0
+    )
+    assert "Would pin vendor-library@1 -> vendor-library@3" in capsys.readouterr().out
+    assert 'template = "vendor-library@1"' in pyproject.read_text()
+    assert cli.main(["project", "template-upgrade", "--dir", str(tmp_path)]) == 0
+    text = pyproject.read_text()
+    assert 'template = "vendor-library@3"' in text
+    assert 'template = "nope"' in text, "only [tool.cadbuildr.project] changes"
+    assert cli.main(["project", "template-upgrade", "--dir", str(tmp_path)]) == 0
+    assert "Already pinned to vendor-library@3." in capsys.readouterr().out
+
+
+def test_project_template_upgrade_without_a_pin(
+    registry, monkeypatch, tmp_path, capsys
+) -> None:
+    monkeypatch.setenv("CADBUILDR_TOKEN", "t")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n')
+    assert cli.main(["project", "template-upgrade", "--dir", str(tmp_path)]) == 2
+    assert "names no template" in capsys.readouterr().err

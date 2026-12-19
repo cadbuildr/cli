@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Pins the IronStream 0.1.1 headless renderer, which fixes the ISO 7040 nut thread. Run `cadbuildr mcp --install-browser` again after upgrading to get the new renderer.
+- `library publish` releases the pushed head on the Hub package index under the library's own `[project].version` (no git tag needed), so projects can depend on a private Hub library by version range. `--no-release` skips it.
+- `render FILE` and `measure FILE`: one headless tool call from a shell, with no MCP client and no desktop app. `render` saves a PNG named after the file and view (`out/<file>-<view>.png`, or `--out`) so repeated renders don't overwrite each other; `measure` prints the `measure` tool's JSON.
+- `mcp --install-browser` says to install the `[mcp]` extra when Playwright is missing, instead of failing with `No module named playwright`.
+- `cadbuildr.cli.kernel_api`: the hosted kernel-api client (`KernelApiClient`, `KernelApiError`), moved from `cadbuildr.foundation.coms.kernel_api` with the same API and environment variables (`CAD_COMPILE_API_BASE_URL`, `CADBUILDR_KERNEL_API_BASE_URL`, `CADBUILDR_API_KEY`, `CADBUILDR_KERNEL_SOCKET`). Foundation no longer ships a network client; to migrate, change the import.
+- `artifact build --timeout SECONDS`: how long the viewer may take on one step of an entry. The default stays 150 s; big models (container-home, steel-shed) need longer. A timeout now names the entry that ran out of time.
+- `cadbuildr pr list / view / browse`: a project's pull requests from the Hub, like `gh pr`.
+- `cadbuildr review [--pr N] [--base REF] [--post]`: design review of a pull request or a local range. Renders the changed models at both revisions, lints the template tables, and has the Hub write the review; `--post` puts it on the pull request with inline comments and images.
+
 ## 0.3.1
 
 - Pins the headless renderer that reports the kernel and the mesh cache key. 0.3.0 still pinned the earlier renderer, so its `artifact build` writes null for `kernel`, `kernelVersion` and `meshCacheKey`. Run `cadbuildr mcp --install-browser` again after upgrading to get the new renderer.
@@ -32,4 +43,4 @@ First release: the `cadbuildr` command line for the CADbuildr Hub, shaped like `
 - `libs pin [--dry-run]`: git pins for the unreleased libraries a project's git-pinned libraries need.
 - `api <path>` for any Hub endpoint; `completion -s bash|zsh|fish`; `reference`.
 - `--json [FIELDS]`, `--jq`, `--template` on list and view commands; exit codes 0/1/2/4.
-- Every Hub MCP tool is also a command, generated from the Hub command registry.
+- Every Hub MCP tool is also a command, generated from the Hub command registry. Project-scoped ones (`repository_id`) take `-R`/`--dir` like the hand-written commands, so the org, team, transfer and move tools land as `cadbuildr org …`, `team …`, `project transfer|move` with no CLI change.
